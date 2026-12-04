@@ -672,6 +672,32 @@ static NSString *portSymbol(NSString *port) {
     return kConnectSymbol;
 }
 
+// The headphones' own glyph (AirPods by their model), as the Music app's player shows them: the active route alone
+// often reaches this app without its model, and iOS then names only a generic Bluetooth speaker.
+static NSString *modelSymbol(Class controller, id route) {
+    NSString *name = nil;
+    SEL byProduct = NSSelectorFromString(@"_symbolNameForProductIdentifier:"), byModel = NSSelectorFromString(@"_symbolNameForModelID:");
+    if ([route respondsToSelector:NSSelectorFromString(@"productIdentifier")] && [controller respondsToSelector:byProduct]) {
+        id product = ((id (*)(id, SEL))objc_msgSend)(route, NSSelectorFromString(@"productIdentifier"));
+        if ([product isKindOfClass:NSString.class] && [product length])
+            name = ((id (*)(id, SEL, id))objc_msgSend)(controller, byProduct, product);
+    }
+    Class context = NSClassFromString(@"AVOutputContext");
+    SEL shared = NSSelectorFromString(@"sharedSystemAudioContext"), devices = NSSelectorFromString(@"outputDevices");
+    if (!name && [controller respondsToSelector:byModel] && [context respondsToSelector:shared]) {
+        id system = ((id (*)(id, SEL))objc_msgSend)(context, shared);
+        NSArray *outputs = [system respondsToSelector:devices] ? ((id (*)(id, SEL))objc_msgSend)(system, devices) : nil;
+        for (id device in [outputs isKindOfClass:NSArray.class] ? outputs : nil) {
+            if (![device respondsToSelector:NSSelectorFromString(@"modelID")]) continue;
+            id model = ((id (*)(id, SEL))objc_msgSend)(device, NSSelectorFromString(@"modelID"));
+            if ([model isKindOfClass:NSString.class] && [model length])
+                name = ((id (*)(id, SEL, id))objc_msgSend)(controller, byModel, model);
+            if (name) break;
+        }
+    }
+    return [name isKindOfClass:NSString.class] && SGSymbolImage(name) ? name : nil;
+}
+
 static void requestRoute(void) {
     NSUInteger generation = ++sg_routeGeneration;
     if (!sg_routeOwner.window) return;
@@ -693,9 +719,12 @@ static void requestRoute(void) {
             if ([route respondsToSelector:split] && ((BOOL (*)(id, SEL))objc_msgSend)(route, split)) name = @"person.2.fill";
             else if ([route respondsToSelector:speaker] && ((BOOL (*)(id, SEL))objc_msgSend)(route, speaker)) name = kConnectSymbol;
             else if (route) {
-                name = ((id (*)(id, SEL, id))objc_msgSend)(controller, nameFor, route);
+                name = modelSymbol(controller, route) ?: ((id (*)(id, SEL, id))objc_msgSend)(controller, nameFor, route);
                 if ([name isEqual:kConnectSymbol]) name = nil;
             }
+            static NSString *logged;
+            NSString *line = [NSString stringWithFormat:@"%@ %@ -> %@", NSStringFromClass([route class]), port, name];
+            if (![logged isEqual:line]) SGLog(@"redesign player: route %@", logged = line);
             sg_portSymbol = [name isKindOfClass:NSString.class] && SGSymbolImage(name) ? [name copy] : portSymbol(port);
             SGRPlayerRefreshConnect();
         });
