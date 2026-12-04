@@ -733,13 +733,24 @@ static NSArray<NSString *> *productSymbols(NSUInteger product) {
     return nil;
 }
 
-// The name iOS gives the device keeps the product's English name whatever the language ("Kim's AirPods Pro").
+// The device's name, which this app can read when the system keeps the model from it: iOS names AirPods "Kim's
+// AirPods Pro", and a name given in Korean says 에어팟. Its generation is read from what follows the product's
+// name ("AirPods 4th gen", "에어팟 프로 3"). A name without one draws plain AirPods.
 static NSString *nameSymbol(NSString *name) {
     if (![name isKindOfClass:NSString.class]) return nil;
     NSString *lower = name.lowercaseString;
-    if ([lower containsString:@"airpods max"]) return drawable(productSymbols(0x200A));
-    if ([lower containsString:@"airpods pro"]) return drawable(productSymbols(0x200E));
-    if ([lower containsString:@"airpods"]) return drawable(@[@"airpods"]);
+    NSRange product = [lower rangeOfString:@"airpods"];
+    if (product.location == NSNotFound) product = [lower rangeOfString:@"에어팟"];
+    if (product.location != NSNotFound) {
+        NSString *rest = [lower substringFromIndex:NSMaxRange(product)];
+        BOOL three = [rest containsString:@"3"], four = [rest containsString:@"4"];
+        if ([rest containsString:@"max"] || [rest containsString:@"맥스"]) return drawable(productSymbols(0x200A));
+        if ([rest containsString:@"pro"] || [rest containsString:@"프로"])
+            return drawable(three ? @[@"airpods.pro.gen3", @"airpods.pro", @"airpodspro"] : productSymbols(0x200E));
+        if (four) return drawable(productSymbols(0x2019));
+        if (three) return drawable(productSymbols(0x2013));
+        return drawable(@[@"airpods"]);
+    }
     if ([lower containsString:@"powerbeats"]) return drawable(productSymbols(0x200B));
     if ([lower containsString:@"beats"]) return drawable(@[@"beats.headphones", @"headphones"]);
     return nil;
@@ -823,8 +834,8 @@ static NSString *deviceSymbol(NSArray *routes, AVAudioSessionPortDescription *de
     for (id route in routes) if ((name = mediaRemoteSymbol(controller, mediaRemoteDevices(route)))) { *source = @"mediaremote"; return name; }
     for (id route in routes) if ((name = routeSymbol(controller, route))) { *source = @"route"; return name; }
     if ((name = outputDevicesSymbol(controller))) { *source = @"avoutput"; return name; }
-    for (id route in routes) if ((name = flagSymbol(route))) { *source = @"flag"; return name; }
     if ((name = nameSymbol(device.portName))) { *source = @"name"; return name; }
+    for (id route in routes) if ((name = flagSymbol(route))) { *source = @"flag"; return name; }
     *source = @"generic";
     for (id route in routes) {
         name = sendTo(controller, @"_symbolNameForRoute:", route);
