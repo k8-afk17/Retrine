@@ -42,6 +42,7 @@
 #import "Player.h"
 #import "PlayerQueue.h"
 #import "PlayerConnectVolume.h"
+#import "PlayerRouteModel.h"
 #import "Shared/Navigation/TabIcons.h"
 #import "Shared/Player/PlayerState.h"
 #import <AVFoundation/AVFoundation.h>
@@ -720,7 +721,7 @@ static NSArray<NSString *> *productSymbols(NSUInteger product) {
     switch (product) {
         case 0x2002: case 0x200F: return @[@"airpods.gen2", @"airpods"];
         case 0x2013: return @[@"airpods.gen3", @"airpods"];
-        case 0x2019: case 0x201B: return @[@"airpods.gen4", @"airpods.gen3", @"airpods"];
+        case 0x2019: case 0x201B: case 0x201C: return @[@"airpods.gen4", @"airpods.gen3", @"airpods"];
         case 0x200E: case 0x2014: case 0x2024: case 0x2027: return @[@"airpods.pro", @"airpodspro"];
         case 0x200A: case 0x201F: return @[@"airpods.max", @"airpodsmax"];
         case 0x200B: return @[@"beats.powerbeatspro", @"beats.powerbeats", @"beats.earphones"];
@@ -826,6 +827,19 @@ static NSString *mediaRemoteSymbol(Class controller, NSArray *devices) {
     return nil;
 }
 
+// The accessory's product as it reports it over Bluetooth LE, looked up in the system's own table of Apple's and
+// Beats' products ("76,<product>"), the one the Music app's player draws from, so every model has its glyph.
+static NSString *bluetoothSymbol(Class controller, AVAudioSessionPortDescription *device) {
+    NSString *port = device.portType;
+    if (![port isEqual:AVAudioSessionPortBluetoothA2DP] && ![port isEqual:AVAudioSessionPortBluetoothLE] &&
+        ![port isEqual:AVAudioSessionPortBluetoothHFP]) return nil;
+    NSUInteger product = SGRAppleProductNamed(device.portName);
+    if (!product) return nil;
+    // The table's answer is the product's own glyph, even one named by an identifier rather than a word.
+    NSString *name = sendTo(controller, @"_symbolNameForProductIdentifier:", [NSString stringWithFormat:@"76,%lu", (unsigned long)product]);
+    return drawable(@[name ?: @""]) ?: drawable(productSymbols(product));
+}
+
 // The best glyph for `routes` (the active route and the system's) and the session's output `device`, and in `source`
 // which of them gave it, for the log.
 static NSString *deviceSymbol(NSArray *routes, AVAudioSessionPortDescription *device, NSString **source) {
@@ -833,6 +847,7 @@ static NSString *deviceSymbol(NSArray *routes, AVAudioSessionPortDescription *de
     NSString *name;
     for (id route in routes) if ((name = mediaRemoteSymbol(controller, mediaRemoteDevices(route)))) { *source = @"mediaremote"; return name; }
     for (id route in routes) if ((name = routeSymbol(controller, route))) { *source = @"route"; return name; }
+    if ((name = bluetoothSymbol(controller, device))) { *source = @"bluetooth le"; return name; }
     if ((name = outputDevicesSymbol(controller))) { *source = @"avoutput"; return name; }
     if ((name = nameSymbol(device.portName))) { *source = @"name"; return name; }
     for (id route in routes) if ((name = flagSymbol(route))) { *source = @"flag"; return name; }
@@ -859,7 +874,8 @@ static void requestRoute(void) {
     NSString *port = device.portType, *uid = device.UID ?: port;
     BOOL local = [port isEqual:AVAudioSessionPortBuiltInSpeaker] || [port isEqual:AVAudioSessionPortBuiltInReceiver];
     // Only what is at hand here; the system's routes and devices are asked off the main thread, below.
-    if (!sg_portSymbol || ![sg_portID isEqual:uid]) sg_portSymbol = (local ? nil : nameSymbol(device.portName)) ?: portSymbol(port);
+    if (!sg_portSymbol || ![sg_portID isEqual:uid])
+        sg_portSymbol = (local ? nil : bluetoothSymbol(NSClassFromString(@"MPAVRoutingController"), device) ?: nameSymbol(device.portName)) ?: portSymbol(port);
     sg_portID = [uid copy];
     sg_remoteSymbol = remoteSymbol();
     SGRPlayerRefreshConnect();
@@ -1539,7 +1555,7 @@ static void placeQueueGlyph(UIView *host, UIView *spotifyQueue, CGPoint center) 
     [NSNotificationCenter.defaultCenter addObserverForName:SGRConnectEntityChanged object:nil queue:nil usingBlock:^(NSNotification *note) {
         updateRemote(); // PlayerConnectVolume delivers current-entity changes on main.
     }];
-    for (NSString *name in @[AVAudioSessionRouteChangeNotification, SGPlayerPlaybackLocationDidChangeNotification,
+    for (NSString *name in @[AVAudioSessionRouteChangeNotification, SGPlayerPlaybackLocationDidChangeNotification, SGRAppleProductFoundNotification,
                              @"MPAVRoutingControllerActiveSystemRouteDidChangeNotification"])
         [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
             dispatch_async(dispatch_get_main_queue(), ^{ requestRoute(); });
