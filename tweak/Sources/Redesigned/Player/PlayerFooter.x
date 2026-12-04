@@ -756,8 +756,11 @@ static NSString *routeSymbol(Class controller, id route) {
     for (NSString *name in @[sendTo(controller, @"_symbolNameForRoutes:", @[route]) ?: @"",
                              sendTo(controller, @"_symbolNameForRoute:", route) ?: @""])
         if (namesDevice(name) && drawable(@[name])) return name;
-    NSString *name = modelSymbol(controller, sendTo(route, @"productIdentifier", nil), @"_symbolNameForProductIdentifier:");
-    if (name) return name;
+    return modelSymbol(controller, sendTo(route, @"productIdentifier", nil), @"_symbolNameForProductIdentifier:");
+}
+
+// Only the kind of device, not its generation: the last guess before the name.
+static NSString *flagSymbol(id route) {
     if (askFlag(route, @"isAirpodsRoute")) return drawable(@[@"airpods"]);
     if (askFlag(route, @"isPowerbeatsRoute")) return drawable(productSymbols(0x200B));
     if (askFlag(route, @"isBeatsXRoute")) return drawable(@[@"beats.earphones"]);
@@ -772,39 +775,57 @@ static NSString *outputDevicesSymbol(Class controller) {
     NSArray *devices = sendTo(system, @"outputDevices", nil);
     for (id device in [devices isKindOfClass:NSArray.class] ? devices : @[]) {
         NSString *name = modelSymbol(controller, sendTo(device, @"modelID", nil), @"_symbolNameForModelID:")
-                      ?: modelSymbol(controller, sendTo(device, @"productID", nil), @"_symbolNameForProductIdentifier:")
-                      ?: nameSymbol(sendTo(device, @"name", nil));
+                      ?: modelSymbol(controller, sendTo(device, @"productID", nil), @"_symbolNameForProductIdentifier:");
         if (name) return name;
     }
     return nil;
 }
 
-// The glyph MediaRemote draws for the devices behind a route: the one it is about to play to, else all it plays to.
-// MediaRemote knows each device by its model and Bluetooth identity, not by its name, so renamed AirPods still draw as
-// AirPods, as they do in the Music app's player.
-static NSString *endpointSymbol(id route) {
-    id endpoint = sendTo(route, @"endpointObject", nil);
-    id predicted = sendTo(endpoint, @"predictedOutputDevice", nil);
-    NSArray *devices = predicted ? @[predicted] : sendTo(endpoint, @"outputDevices", nil);
-    if (![devices isKindOfClass:NSArray.class] || !devices.count) return nil;
-    return drawable(@[sendTo(NSClassFromString(@"MRAVOutputDeviceSymbolProvider"), @"symbolNameForOutputDevices:", devices) ?: @""]);
+static void addDevices(NSMutableArray *into, id devices) {
+    if ([devices isKindOfClass:NSArray.class]) [into addObjectsFromArray:devices];
+    else if (devices) [into addObject:devices];
 }
 
-// The best glyph for `routes` (the active route and the system's) and the session's output `device`.
-static NSString *deviceSymbol(NSArray *routes, AVAudioSessionPortDescription *device) {
-    Class controller = NSClassFromString(@"MPAVRoutingController");
-    NSString *generic = nil;
-    for (id route in routes) {
-        NSString *name = endpointSymbol(route);
-        if (namesDevice(name)) return name;
-        generic = generic ?: name;
-    }
-    for (id route in routes) {
-        NSString *name = routeSymbol(controller, route);
+// MediaRemote's own records of the devices behind a route, whichever kind of route this iOS hands back: the device
+// it is about to play to first, else every device it plays to.
+static NSArray *mediaRemoteDevices(id route) {
+    NSMutableArray *devices = [NSMutableArray array];
+    id endpoint = sendTo(route, @"endpointObject", nil);
+    addDevices(devices, sendTo(endpoint, @"predictedOutputDevice", nil));
+    if (!devices.count) addDevices(devices, sendTo(endpoint, @"outputDevices", nil));
+    if (!devices.count) addDevices(devices, sendTo(sendTo(route, @"predictedOutputDevice", nil), @"outputDevices", nil));
+    if (!devices.count) addDevices(devices, sendTo(route, @"outputDevices", nil));
+    if (!devices.count) addDevices(devices, sendTo(route, @"outputDevice", nil));
+    return devices;
+}
+
+// The glyph MediaRemote draws for those devices. It knows each by its model and Bluetooth identity, not by its name,
+// so renamed AirPods still draw as their own generation, as they do in the Music app's player. Each device's model
+// is asked too, for an iOS whose MediaRemote has no such answer.
+static NSString *mediaRemoteSymbol(Class controller, NSArray *devices) {
+    if (!devices.count) return nil;
+    NSString *name = sendTo(NSClassFromString(@"MRAVOutputDeviceSymbolProvider"), @"symbolNameForOutputDevices:", devices);
+    if (namesDevice(name) && drawable(@[name])) return name;
+    for (id device in devices) {
+        name = sendTo(NSClassFromString(@"MRAVOutputDeviceSymbolProvider"), @"symbolNameForOutputDevice:", device);
+        if (namesDevice(name) && drawable(@[name])) return name;
+        name = modelSymbol(controller, sendTo(device, @"modelID", nil), @"_symbolNameForModelID:");
         if (name) return name;
     }
-    NSString *name = outputDevicesSymbol(controller) ?: nameSymbol(device.portName) ?: generic;
-    if (name) return name;
+    return nil;
+}
+
+// The best glyph for `routes` (the active route and the system's) and the session's output `device`, and in `source`
+// which of them gave it, for the log.
+static NSString *deviceSymbol(NSArray *routes, AVAudioSessionPortDescription *device, NSString **source) {
+    Class controller = NSClassFromString(@"MPAVRoutingController");
+    NSString *name;
+    for (id route in routes) if ((name = mediaRemoteSymbol(controller, mediaRemoteDevices(route)))) { *source = @"mediaremote"; return name; }
+    for (id route in routes) if ((name = routeSymbol(controller, route))) { *source = @"route"; return name; }
+    if ((name = outputDevicesSymbol(controller))) { *source = @"avoutput"; return name; }
+    for (id route in routes) if ((name = flagSymbol(route))) { *source = @"flag"; return name; }
+    if ((name = nameSymbol(device.portName))) { *source = @"name"; return name; }
+    *source = @"generic";
     for (id route in routes) {
         name = sendTo(controller, @"_symbolNameForRoute:", route);
         if ([name isKindOfClass:NSString.class] && ![name isEqual:kConnectSymbol] && drawable(@[name])) return name;
@@ -838,12 +859,15 @@ static void requestRoute(void) {
     void (^reply)(id) = ^(id route) {
         // The completion's own queue: the system's routes and output devices may wait on the media server.
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            NSString *name;
+            NSString *name, *source = @"route kind";
             if (askFlag(route, @"isSplitRoute")) name = @"person.2.fill";
             else if (askFlag(route, @"isDeviceSpeakerRoute")) name = portSymbol(port);
-            else name = deviceSymbol(systemRoutes(route), device);
-            NSString *line = [NSString stringWithFormat:@"%@ %@ product %@ -> %@", NSStringFromClass([route class]), port,
-                              sendTo(route, @"productIdentifier", nil), name];
+            else name = deviceSymbol(systemRoutes(route), device, &source);
+            NSArray *devices = mediaRemoteDevices(route);
+            NSString *line = [NSString stringWithFormat:@"%@ %@ product %@, %lu devices %@ model %@ -> %@ from %@",
+                              NSStringFromClass([route class]), port, sendTo(route, @"productIdentifier", nil),
+                              (unsigned long)devices.count, NSStringFromClass([devices.firstObject class]),
+                              sendTo(devices.firstObject, @"modelID", nil), name, source];
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (generation != sg_routeGeneration || !sg_routeOwner.window) return;
                 static NSString *logged;
