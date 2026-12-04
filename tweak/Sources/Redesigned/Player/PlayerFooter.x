@@ -672,30 +672,135 @@ static NSString *portSymbol(NSString *port) {
     return kConnectSymbol;
 }
 
-// The headphones' own glyph (AirPods by their model), as the Music app's player shows them: the active route alone
-// often reaches this app without its model, and iOS then names only a generic Bluetooth speaker.
-static NSString *modelSymbol(Class controller, id route) {
-    NSString *name = nil;
-    SEL byProduct = NSSelectorFromString(@"_symbolNameForProductIdentifier:"), byModel = NSSelectorFromString(@"_symbolNameForModelID:");
-    if ([route respondsToSelector:NSSelectorFromString(@"productIdentifier")] && [controller respondsToSelector:byProduct]) {
-        id product = ((id (*)(id, SEL))objc_msgSend)(route, NSSelectorFromString(@"productIdentifier"));
-        if ([product isKindOfClass:NSString.class] && [product length])
-            name = ((id (*)(id, SEL, id))objc_msgSend)(controller, byProduct, product);
+// The output's own glyph, as the Music app's player shows it: AirPods and Beats by their model, a HomePod, a car.
+// Which of the system's answers carries the model differs between iOS versions, and the active route often reaches
+// this app without it (iOS then names a generic Bluetooth speaker), so every source is asked, each only if this iOS
+// has it: the routes, the system's output devices, Apple's Bluetooth product ID, and last the device's name.
+static id sendTo(id target, NSString *selector, id argument) {
+    SEL sel = NSSelectorFromString(selector);
+    if (![target respondsToSelector:sel]) return nil;
+    return argument ? ((id (*)(id, SEL, id))objc_msgSend)(target, sel, argument) : ((id (*)(id, SEL))objc_msgSend)(target, sel);
+}
+
+static BOOL askFlag(id target, NSString *selector) {
+    SEL sel = NSSelectorFromString(selector);
+    return [target respondsToSelector:sel] && ((BOOL (*)(id, SEL))objc_msgSend)(target, sel);
+}
+
+static NSString *drawable(NSArray<NSString *> *names) {
+    for (NSString *name in names) if ([name isKindOfClass:NSString.class] && SGSymbolImage(name)) return name;
+    return nil;
+}
+
+// A glyph that names the kind of device, not the generic speaker iOS falls back to.
+static BOOL namesDevice(NSString *name) {
+    if (![name isKindOfClass:NSString.class]) return NO;
+    NSString *lower = name.lowercaseString;
+    for (NSString *kind in @[@"airpods", @"beats", @"homepod", @"appletv", @"headphones", @"earbuds", @"car", @"tv", @"vision"])
+        if ([lower containsString:kind]) return YES;
+    return NO;
+}
+
+// Apple's Bluetooth product ID in "0x2014", "76,8212", "Device1,8212" or "8212".
+static NSUInteger appleProduct(id text) {
+    if (![text isKindOfClass:NSString.class]) return 0;
+    NSString *string = text;
+    unsigned value = 0;
+    NSRange hex = [string rangeOfString:@"0x" options:NSCaseInsensitiveSearch];
+    if (hex.location != NSNotFound) [[NSScanner scannerWithString:[string substringFromIndex:hex.location]] scanHexInt:&value];
+    else {
+        NSArray *parts = [string componentsSeparatedByCharactersInSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet];
+        for (NSString *part in parts.reverseObjectEnumerator) if (part.length) { value = (unsigned)part.integerValue; break; }
     }
-    Class context = NSClassFromString(@"AVOutputContext");
-    SEL shared = NSSelectorFromString(@"sharedSystemAudioContext"), devices = NSSelectorFromString(@"outputDevices");
-    if (!name && [controller respondsToSelector:byModel] && [context respondsToSelector:shared]) {
-        id system = ((id (*)(id, SEL))objc_msgSend)(context, shared);
-        NSArray *outputs = [system respondsToSelector:devices] ? ((id (*)(id, SEL))objc_msgSend)(system, devices) : nil;
-        for (id device in [outputs isKindOfClass:NSArray.class] ? outputs : nil) {
-            if (![device respondsToSelector:NSSelectorFromString(@"modelID")]) continue;
-            id model = ((id (*)(id, SEL))objc_msgSend)(device, NSSelectorFromString(@"modelID"));
-            if ([model isKindOfClass:NSString.class] && [model length])
-                name = ((id (*)(id, SEL, id))objc_msgSend)(controller, byModel, model);
-            if (name) break;
-        }
+    return value >= 0x2000 && value <= 0x20FF ? value : 0;
+}
+
+// Newest symbol name first, older names after it for the iOS versions that lack it.
+static NSArray<NSString *> *productSymbols(NSUInteger product) {
+    switch (product) {
+        case 0x2002: case 0x200F: return @[@"airpods.gen2", @"airpods"];
+        case 0x2013: return @[@"airpods.gen3", @"airpods"];
+        case 0x2019: case 0x201B: return @[@"airpods.gen4", @"airpods.gen3", @"airpods"];
+        case 0x200E: case 0x2014: case 0x2024: case 0x2027: return @[@"airpods.pro", @"airpodspro"];
+        case 0x200A: case 0x201F: return @[@"airpods.max", @"airpodsmax"];
+        case 0x200B: return @[@"beats.powerbeatspro", @"beats.powerbeats", @"beats.earphones"];
+        case 0x2003: case 0x200D: return @[@"beats.powerbeats3", @"beats.powerbeats", @"beats.earphones"];
+        case 0x2011: case 0x2016: return @[@"beats.studiobuds", @"beats.earphones"];
+        case 0x2012: return @[@"beats.fitpro", @"beats.earphones"];
+        case 0x2005: case 0x2010: return @[@"beats.earphones"];
+        case 0x2006: case 0x2009: case 0x2017: return @[@"beats.headphones", @"headphones"];
     }
-    return [name isKindOfClass:NSString.class] && SGSymbolImage(name) ? name : nil;
+    return nil;
+}
+
+// The name iOS gives the device keeps the product's English name whatever the language ("Kim's AirPods Pro").
+static NSString *nameSymbol(NSString *name) {
+    if (![name isKindOfClass:NSString.class]) return nil;
+    NSString *lower = name.lowercaseString;
+    if ([lower containsString:@"airpods max"]) return drawable(productSymbols(0x200A));
+    if ([lower containsString:@"airpods pro"]) return drawable(productSymbols(0x200E));
+    if ([lower containsString:@"airpods"]) return drawable(@[@"airpods"]);
+    if ([lower containsString:@"powerbeats"]) return drawable(productSymbols(0x200B));
+    if ([lower containsString:@"beats"]) return drawable(@[@"beats.headphones", @"headphones"]);
+    return nil;
+}
+
+static NSString *modelSymbol(Class controller, id product, NSString *byProduct) {
+    if (![product isKindOfClass:NSString.class] || ![product length]) return nil;
+    NSString *name = sendTo(controller, byProduct, product);
+    if (namesDevice(name) && drawable(@[name])) return name;
+    return drawable(productSymbols(appleProduct(product)));
+}
+
+static NSString *routeSymbol(Class controller, id route) {
+    for (NSString *name in @[sendTo(controller, @"_symbolNameForRoutes:", @[route]) ?: @"",
+                             sendTo(controller, @"_symbolNameForRoute:", route) ?: @""])
+        if (namesDevice(name) && drawable(@[name])) return name;
+    NSString *name = modelSymbol(controller, sendTo(route, @"productIdentifier", nil), @"_symbolNameForProductIdentifier:");
+    if (name) return name;
+    if (askFlag(route, @"isAirpodsRoute")) return drawable(@[@"airpods"]);
+    if (askFlag(route, @"isPowerbeatsRoute")) return drawable(productSymbols(0x200B));
+    if (askFlag(route, @"isBeatsXRoute")) return drawable(@[@"beats.earphones"]);
+    if (askFlag(route, @"isBeatsRoute") || askFlag(route, @"isBeatsSoloRoute") || askFlag(route, @"isBeatsStudioRoute") ||
+        askFlag(route, @"isBeatsStudioProRoute") || askFlag(route, @"isBeatsLegacyRoute"))
+        return drawable(@[@"beats.headphones", @"headphones"]);
+    return nil;
+}
+
+static NSString *outputDevicesSymbol(Class controller) {
+    id system = sendTo(NSClassFromString(@"AVOutputContext"), @"sharedSystemAudioContext", nil);
+    NSArray *devices = sendTo(system, @"outputDevices", nil);
+    for (id device in [devices isKindOfClass:NSArray.class] ? devices : @[]) {
+        NSString *name = modelSymbol(controller, sendTo(device, @"modelID", nil), @"_symbolNameForModelID:")
+                      ?: modelSymbol(controller, sendTo(device, @"productID", nil), @"_symbolNameForProductIdentifier:")
+                      ?: nameSymbol(sendTo(device, @"name", nil));
+        if (name) return name;
+    }
+    return nil;
+}
+
+// The best glyph for `routes` (the active route and the system's) and the session's output `device`.
+static NSString *deviceSymbol(NSArray *routes, AVAudioSessionPortDescription *device) {
+    Class controller = NSClassFromString(@"MPAVRoutingController");
+    for (id route in routes) {
+        NSString *name = routeSymbol(controller, route);
+        if (name) return name;
+    }
+    NSString *name = outputDevicesSymbol(controller) ?: nameSymbol(device.portName);
+    if (name) return name;
+    for (id route in routes) {
+        name = sendTo(controller, @"_symbolNameForRoute:", route);
+        if ([name isKindOfClass:NSString.class] && ![name isEqual:kConnectSymbol] && drawable(@[name])) return name;
+    }
+    return portSymbol(device.portType);
+}
+
+static NSArray *systemRoutes(id active) {
+    NSMutableArray *routes = [NSMutableArray array];
+    if (active) [routes addObject:active];
+    id system = sendTo(NSClassFromString(@"MPAVRoutingController"), @"systemRoute", nil);
+    if (system && system != active) [routes addObject:system];
+    return routes;
 }
 
 static void requestRoute(void) {
@@ -703,30 +808,32 @@ static void requestRoute(void) {
     if (!sg_routeOwner.window) return;
     AVAudioSessionPortDescription *device = AVAudioSession.sharedInstance.currentRoute.outputs.firstObject;
     NSString *port = device.portType, *uid = device.UID ?: port;
-    if (!sg_portSymbol || ![sg_portID isEqual:uid]) sg_portSymbol = portSymbol(port);
+    BOOL local = [port isEqual:AVAudioSessionPortBuiltInSpeaker] || [port isEqual:AVAudioSessionPortBuiltInReceiver];
+    // Only what is at hand here; the system's routes and devices are asked off the main thread, below.
+    if (!sg_portSymbol || ![sg_portID isEqual:uid]) sg_portSymbol = (local ? nil : nameSymbol(device.portName)) ?: portSymbol(port);
     sg_portID = [uid copy];
     sg_remoteSymbol = remoteSymbol();
     SGRPlayerRefreshConnect();
-    if ([port isEqual:AVAudioSessionPortBuiltInSpeaker] || [port isEqual:AVAudioSessionPortBuiltInReceiver]) return;
+    if (local) return;
     Class controller = NSClassFromString(@"MPAVRoutingController");
-    SEL get = NSSelectorFromString(@"getActiveRouteWithCompletion:"), nameFor = NSSelectorFromString(@"_symbolNameForRoute:");
-    if (![controller respondsToSelector:get] || ![controller respondsToSelector:nameFor]) return;
+    SEL get = NSSelectorFromString(@"getActiveRouteWithCompletion:");
+    if (![controller respondsToSelector:get]) return;
     void (^reply)(id) = ^(id route) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (generation != sg_routeGeneration || !sg_routeOwner.window) return;
-            SEL split = NSSelectorFromString(@"isSplitRoute"), speaker = NSSelectorFromString(@"isDeviceSpeakerRoute");
-            NSString *name = nil;
-            if ([route respondsToSelector:split] && ((BOOL (*)(id, SEL))objc_msgSend)(route, split)) name = @"person.2.fill";
-            else if ([route respondsToSelector:speaker] && ((BOOL (*)(id, SEL))objc_msgSend)(route, speaker)) name = kConnectSymbol;
-            else if (route) {
-                name = modelSymbol(controller, route) ?: ((id (*)(id, SEL, id))objc_msgSend)(controller, nameFor, route);
-                if ([name isEqual:kConnectSymbol]) name = nil;
-            }
-            static NSString *logged;
-            NSString *line = [NSString stringWithFormat:@"%@ %@ -> %@", NSStringFromClass([route class]), port, name];
-            if (![logged isEqual:line]) SGLog(@"redesign player: route %@", logged = line);
-            sg_portSymbol = [name isKindOfClass:NSString.class] && SGSymbolImage(name) ? [name copy] : portSymbol(port);
-            SGRPlayerRefreshConnect();
+        // The completion's own queue: the system's routes and output devices may wait on the media server.
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSString *name;
+            if (askFlag(route, @"isSplitRoute")) name = @"person.2.fill";
+            else if (askFlag(route, @"isDeviceSpeakerRoute")) name = portSymbol(port);
+            else name = deviceSymbol(systemRoutes(route), device);
+            NSString *line = [NSString stringWithFormat:@"%@ %@ product %@ -> %@", NSStringFromClass([route class]), port,
+                              sendTo(route, @"productIdentifier", nil), name];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (generation != sg_routeGeneration || !sg_routeOwner.window) return;
+                static NSString *logged;
+                if (![logged isEqual:line]) SGLog(@"redesign player: route %@", logged = line);
+                sg_portSymbol = [name copy];
+                SGRPlayerRefreshConnect();
+            });
         });
     };
     ((void (*)(id, SEL, id))objc_msgSend)(controller, get, reply);
