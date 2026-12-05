@@ -115,6 +115,15 @@ static void drain(void) {
     while (!done && end.timeIntervalSinceNow > 0) [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:end];
     HARNESS_CHECK(done);
 }
+
+// Runs the main queue for a while, for the Connect sheet's timed passes (a fade re-check, kRedrawWait).
+static void spin(NSTimeInterval seconds) {
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:seconds];
+    while (end.timeIntervalSinceNow > 0) [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:end];
+    drain();
+}
+// PlayerConnectSheet.x's kRedrawWait, plus its timer's margin.
+static const NSTimeInterval kSheetRedrawWait = 5.3;
 static void changed(NSString *notification) {
     [NSNotificationCenter.defaultCenter postNotificationName:notification object:nil];
     drain();
@@ -209,6 +218,9 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     CAShapeLayer *ink = [CAShapeLayer layer];
     ink.fillColor = UIColor.greenColor.CGColor;
     [indicator.layer addSublayer:ink];
+    // Spotify's indicator is several nested views named for it: they count as one.
+    [indicator addSubview:[[FixturePlayIndicator alloc] initWithFrame:indicator.bounds]];
+    [indicator.subviews.lastObject addSubview:[[FixturePlayIndicator alloc] initWithFrame:indicator.bounds]];
     [playing addSubview:indicator];
     for (NSNumber *permission in @[@(CBManagerAuthorizationNotDetermined), @(CBManagerAuthorizationDenied),
                                    @(CBManagerAuthorizationRestricted)]) {
@@ -271,7 +283,20 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     power(CBManagerStatePoweredOff, 1);
     drain();
     HARNESS_CHECK(SGRAppleProductsEpoch() > cachedEpoch && !SGRAppleProductSymbolForUID(outputUID) && !SGRPlayerLocalProductSymbol());
-    HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && !glyph.mask && centralInits == starts);
+    // The product gone, Spotify's old glyph stays masked until it draws the next device: a hidden sibling in the same
+    // place (original) is not that drawing.
+    HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && glyph.mask && centralInits == starts);
+    CALayer *next = [FixtureImageLayer layer];
+    next.frame = glyph.frame;
+    next.contents = glyph.contents;
+    [glyph.superlayer addSublayer:next];
+    drain();
+    HARNESS_CHECK(glyph.mask && ![sheet.view.subviews.lastObject isKindOfClass:UIImageView.class]);
+    glyph.opacity = 0;
+    spin(0.5);
+    HARNESS_CHECK(!glyph.mask);
+    [next removeFromSuperlayer];
+    glyph.opacity = nativeOpacity;
     [sheet viewDidDisappear:NO];
     outputUID = @"same-name successor";
     changed(AVAudioSessionRouteChangeNotification);
@@ -403,7 +428,8 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     [playing.layer addSublayer:wrapper];
     [wrapper addSublayer:competing];
     drain();
-    HARNESS_CHECK(!overlay.superview && !glyph.mask && !competing.mask && glyph.opacity == nativeOpacity && competing.opacity == 1 &&
+    // Two glyphs: nothing new is masked, and the held one stays until Spotify redraws or kRedrawWait passes.
+    HARNESS_CHECK(overlay.superview && glyph.mask && !competing.mask && glyph.opacity == nativeOpacity && competing.opacity == 1 &&
                   !glyph.hidden && !competing.hidden);
     competing.frame = glyph.frame;
     drain();
@@ -411,15 +437,15 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     CALayer *foreign = [CALayer layer];
     competing.mask = foreign;
     drain();
-    HARNESS_CHECK(!overlay.superview && !glyph.mask && competing.mask == foreign);
+    HARNESS_CHECK(overlay.superview && glyph.mask && competing.mask == foreign);
     [competing removeFromSuperlayer];
-    drain();
+    spin(0.2);
     HARNESS_CHECK(overlay.superview && glyph.mask && competing.mask == foreign);
     glyph.opacity = 0;
     drain();
-    HARNESS_CHECK(!overlay.superview && !glyph.mask && glyph.opacity == 0);
+    HARNESS_CHECK(overlay.superview && glyph.mask && glyph.opacity == 0);
     [sheet viewDidDisappear:NO];
-    HARNESS_CHECK(glyph.opacity == 0 && competing.mask == foreign);
+    HARNESS_CHECK(!glyph.mask && glyph.opacity == 0 && competing.mask == foreign);
     glyph.opacity = nativeOpacity;
     [sheet viewWillAppear:NO];
     power(CBManagerStatePoweredOn, 1);
@@ -429,9 +455,9 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     HARNESS_CHECK([overlay isKindOfClass:UIImageView.class] && glyph.mask);
     glyph.hidden = YES;
     drain();
-    HARNESS_CHECK(!overlay.superview && !glyph.mask && glyph.hidden && glyph.opacity == nativeOpacity);
+    HARNESS_CHECK(overlay.superview && glyph.mask && glyph.hidden && glyph.opacity == nativeOpacity);
     [sheet viewDidDisappear:NO];
-    HARNESS_CHECK(glyph.hidden && original.hidden);
+    HARNESS_CHECK(!glyph.mask && glyph.hidden && original.hidden);
     glyph.hidden = NO;
     [sheet viewWillAppear:NO];
     power(CBManagerStatePoweredOn, 1);
@@ -457,7 +483,7 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     [rootWrapper addSublayer:crossBranchGlyph];
     [sheet.view.layer addSublayer:rootWrapper];
     drain();
-    HARNESS_CHECK(!overlay.superview && !glyph.mask && !crossBranchGlyph.mask);
+    HARNESS_CHECK(overlay.superview && glyph.mask && !crossBranchGlyph.mask);
     [rootWrapper removeFromSuperlayer];
     drain();
     HARNESS_CHECK(overlay.superview && glyph.mask);
@@ -466,13 +492,14 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     overlapping.backgroundColor = UIColor.blackColor.CGColor;
     [playing.layer insertSublayer:overlapping atIndex:0];
     drain();
-    HARNESS_CHECK(!overlay.superview && !glyph.mask && !other.mask);
+    HARNESS_CHECK(overlay.superview && glyph.mask && !other.mask);
     [overlapping removeFromSuperlayer];
     drain();
     HARNESS_CHECK(overlay.superview && glyph.mask);
+    // No indicator (Spotify drops it while paused): the topmost card is the one playing.
     [indicator removeFromSuperview];
     drain();
-    HARNESS_CHECK(!overlay.superview && !glyph.mask && original.hidden);
+    HARNESS_CHECK(overlay.superview && glyph.mask && !other.mask && original.hidden);
     [playing addSubview:indicator];
     drain();
     HARNESS_CHECK(overlay.superview && glyph.mask);
@@ -481,6 +508,9 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     entityHandoff(service, ^{
         HARNESS_CHECK(!SGRPlayerLocalProductSymbol());
     });
+    HARNESS_CHECK(overlay.superview && glyph.mask && original.hidden);
+    // Spotify never redraws: given back after kRedrawWait.
+    spin(kSheetRedrawWait);
     HARNESS_CHECK(!overlay.superview && !glyph.mask && glyph.opacity == nativeOpacity && original.hidden);
     [sheet viewDidDisappear:NO];
     [window addSubview:footer];
