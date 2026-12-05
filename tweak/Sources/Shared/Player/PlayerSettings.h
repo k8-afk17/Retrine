@@ -22,3 +22,7 @@ static inline BOOL SGVideoSwitchHidden(void) { return SGVideoSwitchHiddenForLook
 #define SGKeyHideFullScreenCover @"spotifyglass.hide.fullScreenCover"
 // Next and previous leave a paused song paused, as the Music app does (KeepPaused.x). Off until switched on.
 #define SGKeyKeepPausedOnSkip @"spotifyglass.player.keepPausedOnSkip"
+// Main thread: YES from such a skip until its song is paused again, while Spotify may raise its loading spinner.
+// The notification is posted, on main, as the hold begins and ends.
+BOOL SGKeepPausedHolding(void);
+extern NSString *const SGKeepPausedHoldNotification;
