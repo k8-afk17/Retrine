@@ -2720,7 +2720,7 @@
 "settings.player.footer.v2" = "배경은 즉시 바뀝니다. 플레이어의 ⋯ 메뉴에서도 배경을 선택할 수 있습니다.";
 "settings.player.full_screen_cover.subtitle" = "커버를 탭하면 커버만 크게 보여 줍니다. 제스처가 켜져 있으면 작동하지 않습니다.";
 "settings.player.full_screen_cover.title" = "커버를 탭해 전체 화면으로 보기";
-"settings.player.keep_paused.subtitle" = "일시정지 중에 다음 곡이나 이전 곡으로 넘겨도 Apple Music처럼 일시정지가 유지됩니다";
+"settings.player.keep_paused.subtitle" = "일시정지 중에 다음 곡이나 이전 곡으로 넘겨도 일시정지가 유지됩니다";
 "settings.player.keep_paused.title" = "넘겨도 일시정지 유지";
 "settings.player.gestures.title" = "제스처";
 "settings.player.glass_header_buttons.title" = "글래스 헤더 버튼";

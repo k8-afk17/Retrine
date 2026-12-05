@@ -37,7 +37,10 @@ SGModSection *SGPlaybackRulesSection(SGModRow *blockedArtists, SGModRow *blocked
                               ^(NSInteger index) { SGSetInt(SGKeySleepTimerFade, index); });
     fade.subtitle = SGL(@"settings.player.sleep_fade.subtitle", @"While Labs' Fade out is forced on, Spotify's own timer fades its own way.");
     SGSearchIdentified(fade, SGKeySleepTimerFade);
-    return SGNotedSection(SGL(@"settings.playback.rules", @"Playback"), @[fade, blockedArtists, blockedSongs],
+    SGModRow *keepPaused = SGOptionRow(SGL(@"settings.player.keep_paused.title", @"Stay paused on skip"),
+                                       SGL(@"settings.player.keep_paused.subtitle", @"Next and previous keep a paused song paused"),
+                                       SGKeyKeepPausedOnSkip);
+    return SGNotedSection(SGL(@"settings.playback.rules", @"Playback"), @[keepPaused, fade, blockedArtists, blockedSongs],
                           SGL(@"settings.liveactivity.sleeptimer.footer", @"How long the sound fades before a sleep timer pauses Spotify: the one set from the Timer tab, the Sleep Timer shortcut or Control Center, and Spotify's own from the player's ⋯ menu."));
 }
 

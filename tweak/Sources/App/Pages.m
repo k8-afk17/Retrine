@@ -269,9 +269,6 @@ UIViewController *SGPlayerSettingsPage(void) {
         SGShownRow(SGL(@"settings.player.full_screen_cover.title", @"Full screen cover on tap"),
                    SGL(@"settings.player.full_screen_cover.subtitle", @"A tap on the cover shows it alone. Off while Gestures is on."),
                    SGKeyHideFullScreenCover),
-        SGOptionRow(SGL(@"settings.player.keep_paused.title", @"Stay paused on skip"),
-                    SGL(@"settings.player.keep_paused.subtitle", @"Next and previous keep a paused song paused, as Apple Music does"),
-                    SGKeyKeepPausedOnSkip),
     ])];
     // The audio quality badge under the progress bar, under either look and at once (Shared/Player/AudioQuality.h).
     SGModRow *quality = SGOptionRow(SGL(@"settings.player.audio_quality.title", @"Audio quality"),
