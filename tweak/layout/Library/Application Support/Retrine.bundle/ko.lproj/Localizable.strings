@@ -2774,7 +2774,7 @@
 "settings.player.mini_player.header" = "미니 플레이어";
 "settings.player.motion_low_data.subtitle" = "노래당 최대 약 7MB. Retrine 전체의 움직이는 아트워크에 적용됩니다.";
 "settings.player.motion_low_data.title" = "저데이터 모드에서 다운로드";
-"settings.player.music_icons.subtitle" = "컨트롤 아래에 Spotify 아이콘 대신 음악 앱의 가사, AirPlay, 대기열 아이콘을 표시하고, AI DJ 버튼을 파형으로 바꿉니다. 연결된 AirPods와 Beats는 플레이어와 Connect 화면에서 각자의 모델 그림으로 표시됩니다.";
+"settings.player.music_icons.subtitle" = "컨트롤 아래에 Spotify 아이콘 대신 음악 앱의 가사, AirPlay, 대기열 아이콘을 표시하고, AI DJ 버튼을 파형으로 바꿉니다.";
 "settings.player.music_icons.title" = "음악 앱 아이콘";
 "settings.player.lit_device.title" = "기기 버튼에 색상 표시";
 "settings.player.lit_device.subtitle" = "음악 앱 아이콘을 사용할 때 재생 중인 기기 버튼을 강조 색상으로 표시합니다.";
