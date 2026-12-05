@@ -21,8 +21,6 @@ static __weak id<SPTPlayer> sg_player;
 static atomic_bool sg_holding;      // any thread
 static _Thread_local BOOL sg_raw;   // this file reads the state as it is
 
-NSString *const SGKeepPausedHoldNotification = @"SGKeepPausedHoldNotification";
-
 BOOL SGKeepPausedHolding(void) {
     return sg_phase != 0;
 }
@@ -33,7 +31,6 @@ static void finish(NSUInteger skip, BOOL reported) {
     sg_phase = 0;
     atomic_store(&sg_holding, false);
     SGPlayerSetGain(1);
-    [NSNotificationCenter.defaultCenter postNotificationName:SGKeepPausedHoldNotification object:nil];
 }
 
 @interface SGKeepPausedObserver : NSObject <SGPlayerStateObserver>
@@ -73,7 +70,6 @@ static id keepPaused(id<SPTPlayer> player, id track, id (^skip)(void)) {
         sg_fromTrack = from;
         sg_fromPosition = position;
         sg_player = player;
-        [NSNotificationCenter.defaultCenter postNotificationName:SGKeepPausedHoldNotification object:nil];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ finish(mine, NO); });
     });
     return skip();

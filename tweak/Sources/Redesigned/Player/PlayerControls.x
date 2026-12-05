@@ -299,38 +299,10 @@ static NSString *symbolFor(BOOL paused) {
     return paused ? @"play.fill" : @"pause.fill";
 }
 
-// While a skip holds the song paused (Shared/Player/KeepPaused.x), Spotify's spinner for the loading song is kept
-// out of sight, so the glyph does not blink; alpha, since Spotify shows it by hidden. It is given back once Spotify
-// has hidden it again, which comes a moment after the paused state, or after kSpinnerGiveBack at the latest.
-static const NSTimeInterval kSpinnerGiveBack = 2;
-static __weak UIView *sg_heldSpinner;
-static CFTimeInterval sg_spinnerHeldUntil;
-static void refreshPlayGlyph(BOOL animated);
-static void holdSpinner(UIButton *button) {
-    if (SGKeepPausedHolding()) {
-        sg_spinnerHeldUntil = CACurrentMediaTime() + kSpinnerGiveBack;
-        for (UIView *sub in button.subviews) {
-            if (sg_heldSpinner || ![NSStringFromClass(sub.class) containsString:@"SpinnerView"]) continue;
-            sub.alpha = 0;
-            sg_heldSpinner = sub;
-        }
-        return;
-    }
-    UIView *spinner = sg_heldSpinner;
-    if (!spinner) return;
-    if (!spinner.hidden && CACurrentMediaTime() < sg_spinnerHeldUntil) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ refreshPlayGlyph(NO); });
-        return;
-    }
-    spinner.alpha = 1;
-    sg_heldSpinner = nil;
-}
-
 static void refreshPlayGlyph(BOOL animated) {
     SGRGlyphView *glyph = sg_playGlyph;
     SPTPlayerState *state = SGPlayerState();
     if (!glyph || !state) return;
-    holdSpinner(sg_playButton);
     glyph.alpha = spinnerShowing(sg_playButton) ? 0 : 1;
     CFTimeInterval now = CACurrentMediaTime();
     if (now < sg_tappedUntil) {
@@ -460,6 +432,11 @@ static UILabel *monospaced(UIView *host, NSString *identifier, const void *findK
 // Only the player's button turns the glyph: the sticky header and every page with a play button of
 // its own use the same class.
 %hook _TtC28EncoreConsumerMobile_BaseKit14PlayButtonView
+// Spotify dims the button to half while a song loads; a skip that keeps the song paused (Shared/Player/KeepPaused.x)
+// loads one, and the dip read as a blink.
+- (void)setAlpha:(CGFloat)alpha {
+    %orig((UIView *)self == sg_playView && SGKeepPausedHolding() ? 1 : alpha);
+}
 - (void)uiButtonTapped {
     %orig;
     if ((UIView *)self != sg_playView) return;
@@ -1833,9 +1810,6 @@ static Class sg_episodeSlider, sg_episodeAudio;
     if (djDuration) { %init(SGRDJControlsDurationHooks, SGRDJControlsDurationUnit = djDuration); }
     sg_controlsWatcher = [SGRPlayerControlsWatcher new];
     SGAddPlayerStateObserver(sg_controlsWatcher);
-    [NSNotificationCenter.defaultCenter addObserverForName:SGKeepPausedHoldNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
-        refreshPlayGlyph(NO);
-    }];
     SGRequireClasses(@[
         @"_TtC20NowPlaying_ModesImpl28PlaybackControlsElementsUnit",
         @"_TtC20NowPlaying_ModesImpl19DurationElementUnit",
