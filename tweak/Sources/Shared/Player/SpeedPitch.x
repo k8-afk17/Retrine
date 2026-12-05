@@ -1746,6 +1746,12 @@ void SGPlayerSetGain(float gain) {
     storeFloat(&sg_sleepLevelBits, fmaxf(0, fminf(gain, 1)));
 }
 
+void SGPlayerSetGainNow(float gain) {
+    SGPlayerSetGain(gain);
+    Output *output = music();
+    if (output) atomic_store(&output->sleepStarting, true);
+}
+
 AudioUnit SGPlayerMusicOutput(void) {
     Output *output = music();
     return output ? atomic_load(&output->unit) : NULL;
