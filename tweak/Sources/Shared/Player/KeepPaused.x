@@ -1,21 +1,26 @@
 // Next and previous keep a paused song paused, as the Music app does, while SGKeyKeepPausedOnSkip is on. Spotify's
-// core starts the song it skips to, so a pause follows the skip. The mod's gain drops to silence at once before the
-// skip, so the moment the new song may play before the pause lands is not heard, and comes back once the player
-// reports the new place paused (or after 3 s, if it never does). A skip to a chosen song (a queue or History pick,
-// track set) still plays it.
+// core starts the song it skips to, and a pause sent while that song still loads leaves the core playing and loading
+// at once, with the play button dead. So the mod's gain drops to silence at once before the skip, the pause waits
+// for the player to report the new place playing and loaded, a seek takes it back to 0, and the gain comes back
+// once the player reports it paused (or after 5 s, if it never does). A skip to a chosen song (a queue or History
+// pick, track set) still plays it.
 #import "Core/SGCore.h"
 #import "Headers/SPTPlayer.h"
 #import "PlayerSettings.h"
 #import "PlayerState.h"
 #import "SpeedPitch.h"
 
-static NSUInteger sg_muted;     // main thread: the skip that holds the gain at 0, 0 when none
+// Main thread. 0 none, 1 waiting for the new place to play, 2 paused, waiting for the report.
+static int sg_phase;
+static NSUInteger sg_skip;
 static NSString *sg_fromTrack;
 static double sg_fromPosition;
+static __weak id<SPTPlayer> sg_player;
 
-static void unmute(NSUInteger skip) {
-    if (!sg_muted || sg_muted != skip) return;
-    sg_muted = 0;
+static void finish(NSUInteger skip, BOOL reported) {
+    if (!sg_phase || sg_skip != skip) return;
+    if (!reported) SGLog(@"keep paused: no paused report in 5 s (phase %d), the sound is back", sg_phase);
+    sg_phase = 0;
     SGPlayerSetGain(1);
 }
 
@@ -24,16 +29,18 @@ static void unmute(NSUInteger skip) {
 @implementation SGKeepPausedObserver
 - (void)playerStateDidChange:(SPTPlayerState *)state {}
 - (void)playerStateDidReport:(SPTPlayerState *)state {
-    if (!sg_muted || !state.isPaused) return;
-    // The new song, or Previous's jump back to the start of this one.
-    BOOL moved = ![SGURIString(state.track.URI) ?: @"" isEqualToString:sg_fromTrack ?: @""]
-        || (sg_fromPosition > 1 && state.position < 1);
-    if (!moved) return;
-    // A report can pass through paused while the new song loads; unmute only if it is still paused a moment later.
-    NSUInteger skip = sg_muted;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (SGPlayerState().isPaused) unmute(skip);
-    });
+    if (sg_phase == 2 && state.isPaused) {
+        finish(sg_skip, YES);
+    } else if (sg_phase == 1 && !state.isPaused && !state.isLoading) {
+        // The new song, or Previous's jump back to the start of this one.
+        BOOL moved = ![SGURIString(state.track.URI) ?: @"" isEqualToString:sg_fromTrack ?: @""]
+            || (sg_fromPosition > 1 && state.position < 1);
+        if (!moved) return;
+        sg_phase = 2;
+        id<SPTPlayer> player = sg_player;
+        [player pause:nil];
+        [player seekTo:0];
+    }
 }
 @end
 
@@ -43,18 +50,16 @@ static id keepPaused(id<SPTPlayer> player, id track, id (^skip)(void)) {
     NSString *from = SGURIString(state.track.URI);
     double position = state.position;
     SGPlayerSetGainNow(0);
-    id result = skip();
-    [player pause:nil];
     SGLog(@"keep paused: skip from %@ held paused", from);
     dispatch_async(dispatch_get_main_queue(), ^{
-        static NSUInteger count;
-        NSUInteger mine = ++count;
-        sg_muted = mine;
+        NSUInteger mine = ++sg_skip;
+        sg_phase = 1;
         sg_fromTrack = from;
         sg_fromPosition = position;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ unmute(mine); });
+        sg_player = player;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ finish(mine, NO); });
     });
-    return result;
+    return skip();
 }
 
 %hook SPTEsperantoPlayer
