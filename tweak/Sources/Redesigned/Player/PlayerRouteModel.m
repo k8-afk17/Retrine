@@ -135,6 +135,13 @@ static NSURL *cacheURL(void) {
     });
 }
 
+// Switched off: the read under way ends now, its connection cancelled, rather than at its next answer or its time out.
+- (void)stop {
+    if (SGEnabled(SGRKeyPlayerMusicIcons) || !_reading) return;
+    _queued = nil;
+    [self done:_reading];
+}
+
 - (void)centralManagerDidUpdateState:(CBCentralManager *)central {
     if (central.state == CBManagerStatePoweredOn) [self look];
 }
@@ -222,6 +229,10 @@ static NSURL *cacheURL(void) {
 }
 
 @end
+
+void SGRAppleProductsStop(void) {
+    [SGRRouteModel.shared stop];
+}
 
 NSArray<NSNumber *> *SGRAppleProductsOf(NSString *name, NSString *uid) {
     return [SGRRouteModel.shared productsNamed:name uid:uid];

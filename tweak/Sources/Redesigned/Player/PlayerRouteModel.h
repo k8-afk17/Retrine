@@ -11,3 +11,5 @@
 // product changes, to an Apple product or away from one. Nothing is read with Music app icons off. Safe on any thread.
 NSArray<NSNumber *> *SGRAppleProductsOf(NSString *name, NSString *uid);
 extern NSNotificationName const SGRAppleProductChangedNotification;
+// On main, with Music app icons switched off: the read under way ends at once and its connection is cancelled.
+void SGRAppleProductsStop(void);

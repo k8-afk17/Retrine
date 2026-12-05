@@ -952,6 +952,7 @@ static void requestRoute(void) {
 
 // Also when the output's Bluetooth product changes (the observer in %ctor).
 void SGRPlayerMusicIconsChanged(void) {
+    SGRAppleProductsStop();
     sg_portSymbol = nil;
     requestRoute();
 }

@@ -159,12 +159,14 @@ static void markSheet(UIViewController *picker) {
     // Layers SwiftUI let go of are given back and forgotten: shown, so one SwiftUI attaches again is not left hidden.
     for (NSInteger i = mark.layers.count - 1; i >= 0; i--)
         if (!mark.layers[i].superlayer) releaseGlyph(mark, i);
+    // A layer no longer on the card playing (SwiftUI gave it to another card) draws for that card again, the product
+    // there or gone. Not while no card is found at all (the list between two layouts): nothing is given back then.
+    if (glyphs.count)
+        for (NSInteger i = mark.layers.count - 1; i >= 0; i--)
+            if (![glyphs containsObject:mark.layers[i]]) releaseGlyph(mark, i);
 
     if (symbol && glyphs.count) {
         mark.lost = 0;
-        // A layer no longer on the card playing (SwiftUI gave it to another card) draws for that card again.
-        for (NSInteger i = mark.layers.count - 1; i >= 0; i--)
-            if (![glyphs containsObject:mark.layers[i]]) releaseGlyph(mark, i);
         for (CALayer *layer in glyphs) hideGlyph(mark, layer);
         showOverlay(mark, root, symbol, glyphs.firstObject);
         return;
