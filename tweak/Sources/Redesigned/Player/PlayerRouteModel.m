@@ -25,6 +25,7 @@ static const CFTimeInterval kLookAgain = 3;
     NSMutableArray<CBPeripheral *> *_queued;                    // the others with the output's name, after it,
     NSMutableSet<NSNumber *> *_answers;                         // what those read so far answered,
     NSString *_readingUID;                                      // and the output they are read for
+    BOOL _answered, _failed;                                    // the one being read answered; one did not
     NSUInteger _readID;
     dispatch_queue_t _writes;
 }
@@ -103,14 +104,26 @@ static NSURL *cacheURL(void) {
     _readingUID = uid;
     _queued = named;
     _answers = [NSMutableSet set];
+    _failed = NO;
     [self readNext];
 }
 
 - (void)readNext {
+    // Switched off, or another output playing now: the rest of this output's accessories are not read.
+    BOOL current;
+    @synchronized (self) { current = [_wantedUID isEqual:_readingUID]; }
+    if (!current || !SGEnabled(SGRKeyPlayerMusicIcons)) {
+        _queued = nil;
+        _answers = nil;
+        _readingUID = nil;
+        [self look];
+        return;
+    }
     CBPeripheral *peripheral = _queued.firstObject;
     if (!peripheral) { [self finish]; return; }
     [_queued removeObjectAtIndex:0];
     _reading = peripheral;
+    _answered = NO;
     NSUInteger readID = ++_readID;
     peripheral.delegate = self;
     [_manager connectPeripheral:peripheral options:nil];
@@ -160,6 +173,7 @@ static NSURL *cacheURL(void) {
         // not read again on every route change.
         BOOL apple = bytes[0] == 0x01 && vendor == kAppleVendor;
         [_answers addObject:@(apple ? product : 0)];
+        _answered = YES;
         SGLog(@"redesign player: Bluetooth LE source %u vendor 0x%04x product 0x%04x", bytes[0], vendor, product);
     }
     [self done:peripheral];
@@ -170,18 +184,20 @@ static NSURL *cacheURL(void) {
 - (void)done:(CBPeripheral *)peripheral {
     [_manager cancelPeripheralConnection:peripheral];
     if (peripheral != _reading) return;
+    if (!_answered) _failed = YES;
     _reading = nil;
     [self readNext];
 }
 
-// Every accessory with the output's name read. None answering leaves the output unchecked, to be looked for again on a
-// later ask.
+// Every accessory with the output's name read. Any of them not answering (failed, gone, timed out) leaves the output
+// unchecked and what was kept for it as it was, to be read again whole on a later ask: the one that did not answer may
+// be the one playing.
 - (void)finish {
     NSString *uid = _readingUID;
     NSSet<NSNumber *> *answers = _answers;
     _readingUID = nil;
     _answers = nil;
-    if (!uid || !answers.count) return;
+    if (!uid || !answers.count || _failed) return;
     NSArray<NSNumber *> *value = [answers.allObjects sortedArrayUsingSelector:@selector(compare:)];
     NSDictionary *kept;
     BOOL changed;

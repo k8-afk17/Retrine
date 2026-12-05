@@ -948,6 +948,7 @@ static void requestRoute(void) {
     ((void (*)(id, SEL, id))objc_msgSend)(controller, get, reply);
 }
 
+// Also when the output's Bluetooth product changes (the observer in %ctor).
 void SGRPlayerMusicIconsChanged(void) {
     sg_portSymbol = nil;
     requestRoute();
@@ -1601,7 +1602,12 @@ static void placeQueueGlyph(UIView *host, UIView *spotifyQueue, CGPoint center) 
     [NSNotificationCenter.defaultCenter addObserverForName:SGRConnectEntityChanged object:nil queue:nil usingBlock:^(NSNotification *note) {
         updateRemote(); // PlayerConnectVolume delivers current-entity changes on main.
     }];
-    for (NSString *name in @[AVAudioSessionRouteChangeNotification, SGPlayerPlaybackLocationDidChangeNotification, SGRAppleProductChangedNotification,
+    // A product read again (or found not to be Apple's) drops what was kept for the output, so the Connect sheet looks it
+    // up afresh even with the player closed, where requestRoute stops before it.
+    [NSNotificationCenter.defaultCenter addObserverForName:SGRAppleProductChangedNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+        dispatch_async(dispatch_get_main_queue(), ^{ SGRPlayerMusicIconsChanged(); });
+    }];
+    for (NSString *name in @[AVAudioSessionRouteChangeNotification, SGPlayerPlaybackLocationDidChangeNotification,
                              UIApplicationWillEnterForegroundNotification, @"MPAVRoutingControllerActiveSystemRouteDidChangeNotification"])
         [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
             dispatch_async(dispatch_get_main_queue(), ^{ requestRoute(); });

@@ -96,9 +96,12 @@ static id contentsOf(CALayer *layer) {
     return layer.contents ?: NSNull.null;
 }
 
+// Only a layer Spotify shows is taken: one it hid itself is left alone, so giving layers back (releaseGlyph, which
+// shows them) never shows one Spotify meant hidden.
 static void hideGlyph(SGRSheetMark *mark, CALayer *layer) {
     NSUInteger at = [mark.layers indexOfObjectIdenticalTo:layer];
     if (at == NSNotFound) {
+        if (layer.hidden) return;
         [mark.layers addObject:layer];
         [mark.contents addObject:contentsOf(layer)];
     } else mark.contents[at] = contentsOf(layer);
