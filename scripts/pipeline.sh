@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Builds the spotifyglass tweak and injects it (plus FLEX) into a decrypted Spotify IPA.
 #
-#   scripts/pipeline.sh <decrypted.ipa> [-o out.ipa] [--no-flex] [--require-pixie|--no-pixie] [--install] [--name N] [--icon P.png] [--keep-watch] [--no-plugins]
+#   scripts/pipeline.sh <decrypted.ipa> [-o out.ipa] [--no-flex] [--require-pixie|--no-pixie] [--install] [--name N] [--icon P.png] [--keep-watch] [--no-plugins [--keep-plugins A,B]]
+#
+# --no-plugins removes every app extension; --keep-plugins names the ones it leaves (e.g. SpotifyGlassLiveActivity).
 #   Pixie is included by default; omit it with --no-pixie (make: PIXIE=0).
 #   Pixie는 기본으로 포함됩니다. 제외하려면 --no-pixie (make: PIXIE=0)를 쓰세요.
 #
@@ -34,7 +36,7 @@ FLEX_DEB="$ROOT/vendor/com.hopeless.autoflex_0.0.1_iphoneos-arm.deb"
 # reads that App ID out of the profile and can do it safely.
 BUNDLE_ID="${BUNDLE_ID:-}"
 
-IN="" OUT="" WITH_FLEX=1 INSTALL=0 NAME="" ICON="" KEEP_WATCH="" PIXIE="${PIXIE:-1}" NO_PLUGINS=0
+IN="" OUT="" WITH_FLEX=1 INSTALL=0 NAME="" ICON="" KEEP_WATCH="" PIXIE="${PIXIE:-1}" NO_PLUGINS=0 KEEP_PLUGINS=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) OUT="$2"; shift 2 ;;
@@ -46,6 +48,7 @@ while [ $# -gt 0 ]; do
     --install) INSTALL=1; shift ;;
     --keep-watch) KEEP_WATCH=1; shift ;;
     --no-plugins) NO_PLUGINS=1; shift ;;
+    --keep-plugins) KEEP_PLUGINS="$2"; shift 2 ;;
     -h|--help) sed -n '1d; /^#/!q; p' "$0"; exit 0 ;;
     *) IN="$1"; shift ;;
   esac
@@ -134,8 +137,11 @@ STAGE="$(find "$ROOT/tweak/.theos/_" -type d -path '*/Library/Application Suppor
 FILES=("$ROOT/tweak/.theos/obj/spotifyglass.dylib" "$STAGE")
 [ "$WITH_FLEX" = 1 ] && FILES+=("$FLEX_DEB")
 
+# Whether an extension stays in the IPA: all do, unless --no-plugins, which leaves only --keep-plugins.
+wants_ext() { [ "$NO_PLUGINS" = 0 ] || [[ ",$KEEP_PLUGINS," == *",$1,"* ]]; }
+
 # Source-built Live Activity, share-sheet action and Safari extensions.
-if [ "$NO_PLUGINS" = 1 ]; then
+if ! wants_ext SpotifyGlassLiveActivity && ! wants_ext OpenInRetrine && ! wants_ext OpenInRetrineSafari; then
   echo "==> --no-plugins: not building Live Activity or Open in Retrine extensions"
 elif xcrun --sdk iphoneos --find swiftc >/dev/null 2>&1; then
   EXT_DIR="$ROOT/out/extension"
@@ -158,7 +164,9 @@ elif xcrun --sdk iphoneos --find swiftc >/dev/null 2>&1; then
     echo "$EXT_STAMP" > "$EXT_DIR/.stamp"
   fi
   rm -f "$ROOT/out/.info.plist"
-  FILES+=("$EXT_DIR/SpotifyGlassLiveActivity.appex" "$EXT_DIR/OpenInRetrine.appex" "$EXT_DIR/OpenInRetrineSafari.appex")
+  for EXT in SpotifyGlassLiveActivity OpenInRetrine OpenInRetrineSafari; do
+    wants_ext "$EXT" && FILES+=("$EXT_DIR/$EXT.appex")
+  done
 else
   echo "==> no Xcode selected: building without the Live Activity and Open in Retrine extensions"
 fi
@@ -230,12 +238,10 @@ if [ -n "$KEEP_WATCH" ]; then
 fi
 # The widget reads the App Group suites; Siri (IntentsExtension) and the notification service sign in
 # with the credentials the app keeps in the keychain (extension/AppGroups/AppGroups.m, issue #60).
-if [ "$NO_PLUGINS" = 1 ]; then
-  bash "$ROOT/scripts/remove-plugins.sh" "$OUT"
-else
 PATCH="$(mktemp -d)"
 EXT_BINS=()
 for EXT in WidgetExtension IntentsExtension NotificationServiceExtension; do
+  wants_ext "$EXT" || continue
   echo "==> loading the App Group shim in $EXT"
   EXT_BIN="${APP_DIR}PlugIns/$EXT.appex/$EXT"
   if unzip -l "$OUT" "$EXT_BIN" >/dev/null 2>&1; then
@@ -255,8 +261,9 @@ if [ ${#EXT_BINS[@]} -gt 0 ]; then
   (cd "$PATCH" && zip -q "$OUT_ABS" "${EXT_BINS[@]}")
 fi
 rm -rf "$PATCH"
-
-fi
+# Word splitting on purpose: one argument per kept name; remove-plugins.sh checks each.
+# shellcheck disable=SC2086
+[ "$NO_PLUGINS" = 1 ] && bash "$ROOT/scripts/remove-plugins.sh" "$OUT" ${KEEP_PLUGINS//,/ }
 # Localized InfoPlist.strings wins over the overlay's English permission text.
 echo "==> Korean permission prompts (ko InfoPlist.strings)"
 python3 -B "$ROOT/scripts/patch-infoplist-ko.py" "$OUT" "$APP_DIR" "$IN"
@@ -288,7 +295,7 @@ if [ ${#ICONS[@]} -gt 0 ]; then
   rm -rf "$PATCH"
 fi
 
-if [ -n "${EXT_DIR:-}" ]; then
+if [ -n "${EXT_DIR:-}" ] && wants_ext SpotifyGlassLiveActivity; then
   echo "==> adding the Live Activity intents to Spotify's App Intents metadata"
   "$ROOT/scripts/merge-appintents.py" "$OUT" "$APP_DIR" "$EXT_DIR/app/Metadata.appintents"
 fi

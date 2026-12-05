@@ -19,7 +19,9 @@ endif
 endif
 PIXIE_ARG := $(if $(filter 1,$(PIXIE)),--pixie,--no-pixie)
 NO_PLUGINS ?= 0
-NO_PLUGINS_ARG := $(if $(filter 1,$(NO_PLUGINS)),--no-plugins,)
+# KEEP_PLUGINS=A,B: with NO_PLUGINS=1, the extensions left in (e.g. SpotifyGlassLiveActivity).
+KEEP_PLUGINS ?=
+NO_PLUGINS_ARG := $(if $(filter 1,$(NO_PLUGINS)),--no-plugins $(if $(KEEP_PLUGINS),--keep-plugins "$(KEEP_PLUGINS)"),)
 
 # A local install is renamed and re-iconed so it is told apart from the released app on the home
 # screen.

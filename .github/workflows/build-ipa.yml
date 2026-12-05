@@ -16,6 +16,10 @@ on:
         description: "Remove every app extension (PlugIns/) from the IPA"
         type: boolean
         default: false
+      keep_live_activity:
+        description: "With Remove app extensions: keep the lyrics Live Activity (one more App ID)"
+        type: boolean
+        default: false
       enable_wireguard:
         description: "Include app-local WireGuard / proxy (inspected Spotify IPA only; off until enabled)"
         type: boolean
@@ -87,6 +91,7 @@ jobs:
           IN_IPA_URL: ${{ inputs.ipa_url }}
           IN_UPLOAD_METHOD: ${{ inputs.upload_method }}
           IN_REMOVE_PLUGINS: ${{ inputs.remove_plugins }}
+          IN_KEEP_LIVE_ACTIVITY: ${{ inputs.keep_live_activity }}
           IN_ENABLE_WIREGUARD: ${{ inputs.enable_wireguard }}
           IN_ENABLE_PIXIE: ${{ inputs.enable_pixie }}
           IN_BUNDLE_ID: ${{ inputs.bundle_id }}
@@ -142,6 +147,7 @@ jobs:
               "ipa_url": os.environ["IN_IPA_URL"],
               "upload_method": os.environ["IN_UPLOAD_METHOD"] or "artifacts",
               "remove_plugins": os.environ["IN_REMOVE_PLUGINS"] or "false",
+              "keep_live_activity": os.environ["IN_KEEP_LIVE_ACTIVITY"] or "false",
               "enable_wireguard": os.environ["IN_ENABLE_WIREGUARD"] or "true",
               "enable_pixie": os.environ["IN_ENABLE_PIXIE"] or "true",
               "bundle_id": os.environ["IN_BUNDLE_ID"],
@@ -262,6 +268,7 @@ jobs:
           BUNDLE_ID: ${{ inputs.bundle_id || 'app.retrine.player' }}
           WIREGUARD: ${{ inputs.enable_wireguard && '1' || '0' }}
           PIXIE: ${{ inputs.enable_pixie && '1' || '0' }}
+          KEEP_PLUGINS: ${{ inputs.remove_plugins && inputs.keep_live_activity && 'SpotifyGlassLiveActivity' || '' }}
           MAKEFLAGS: -k
         run: |
           set -o pipefail
@@ -298,14 +305,18 @@ jobs:
         run: |
           python3 -B - <<'PY'
           from pathlib import Path
+          import os
           import zipfile
+          keep = {n + ".appex" for n in os.environ["KEEP_PLUGINS"].split(",") if n}
           for ipa in Path("out").glob("*.ipa"):
               with zipfile.ZipFile(ipa) as archive:
-                  if any(part == "PlugIns" or part.endswith(".appex")
-                         for name in archive.namelist() for part in name.split("/")):
-                      raise SystemExit(f"{ipa} still contains an app extension")
-              print(f"{ipa}: no app extensions")
+                  found = {part for name in archive.namelist() for part in name.split("/") if part.endswith(".appex")}
+              if found != keep:
+                  raise SystemExit(f"{ipa} has extensions {sorted(found)}, expected {sorted(keep)}")
+              print(f"{ipa}: extensions {sorted(found) or 'none'}")
           PY
+        env:
+          KEEP_PLUGINS: ${{ inputs.keep_live_activity && 'SpotifyGlassLiveActivity' || '' }}
 
       - run: ccache --show-stats
 
