@@ -97,7 +97,7 @@ static BOOL visible(CALayer *layer, SGRSheetMark *mark) {
     return shown;
 }
 
-static CALayer *indicatorLayer(UIView *root, SGRSheetMark *mark) {
+static CALayer *indicatorLayer(UIView *root, SGRSheetMark *mark, NSUInteger *shown) {
     __block UIView *found;
     __block NSUInteger count = 0;
     SGForEachView(root, ^(UIView *view) {
@@ -109,6 +109,7 @@ static CALayer *indicatorLayer(UIView *root, SGRSheetMark *mark) {
             count++;
         }
     });
+    *shown = count;
     return count == 1 ? found.layer : nil;
 }
 
@@ -129,6 +130,26 @@ static CALayer *playingCard(UIView *root, SGRSheetMark *mark, CALayer *indicator
         }
     });
     return count == 1 ? found : nil;
+}
+
+// With no play indicator at all (Spotify removes it while playback is paused, as iOS does when AirPods go into their case),
+// the device playing is the sheet's topmost card: the highest layer with a background at least kMinCard tall. Two or more
+// indicators stay ambiguous and nothing is drawn over.
+static CALayer *topCard(UIView *root, SGRSheetMark *mark) {
+    __block CALayer *found;
+    __block CGFloat top = CGFLOAT_MAX;
+    forEachLayer(root.layer, NSUIntegerMax, ^(CALayer *card) {
+        [mark watch:card key:@"sublayers"];
+        if (card == root.layer || card == mark.glyph.layer) return;
+        [mark watch:card key:@"backgroundColor"];
+        if (!SGIsVisibleColor(card.backgroundColor) || !visible(card, mark)) return;
+        CGRect frame = [root.layer convertRect:card.bounds fromLayer:card];
+        if (frame.size.height >= kMinCard && frame.origin.y < top) {
+            found = card;
+            top = frame.origin.y;
+        }
+    });
+    return found;
 }
 
 static NSArray<CALayer *> *cardGlyphs(CALayer *card, SGRSheetMark *mark) {
@@ -211,8 +232,10 @@ static void markSheet(UIViewController *picker) {
     UIView *root = picker.view;
     NSString *symbol = root.window ? SGRPlayerLocalProductSymbol() : nil;
     UIImage *image = symbol ? SGSymbolImage(symbol) : nil;
-    CALayer *indicator = image ? indicatorLayer(root, mark) : nil;
-    NSArray *acquired = indicator ? cardGlyphs(playingCard(root, mark, indicator), mark) : nil;
+    NSUInteger indicators = 0;
+    CALayer *indicator = image ? indicatorLayer(root, mark, &indicators) : nil;
+    CALayer *card = indicator ? playingCard(root, mark, indicator) : image && !indicators ? topCard(root, mark) : nil;
+    NSArray *acquired = cardGlyphs(card, mark);
     if (!acquired.count) {
         if (!holdGlyphs(mark)) [mark.glyph removeFromSuperview];
         mark.reconciling = NO;

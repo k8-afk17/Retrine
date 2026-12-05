@@ -837,9 +837,10 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     [overlapping removeFromSuperlayer];
     drain();
     HARNESS_CHECK(overlay.superview && glyph.mask);
+    // No indicator (Spotify drops it while paused): the topmost card is the one playing.
     [indicator removeFromSuperview];
     drain();
-    HARNESS_CHECK(overlay.superview && glyph.mask && original.hidden);
+    HARNESS_CHECK(overlay.superview && glyph.mask && !other.mask && original.hidden);
     [playing addSubview:indicator];
     drain();
     HARNESS_CHECK(overlay.superview && glyph.mask);
