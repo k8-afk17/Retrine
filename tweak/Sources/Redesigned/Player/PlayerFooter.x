@@ -706,11 +706,14 @@ static NSString *drawable(NSArray<NSString *> *names) {
     return nil;
 }
 
-// A glyph that names the kind of device, not the generic speaker iOS falls back to.
+// A glyph that names the kind of device, not the generic speaker iOS falls back to. Apple's own devices the Music app's
+// player draws by their model are here too (EarPods, AirPods as a hearing aid, an iPhone, iPad, Mac or Studio Display
+// played to), so the Connect sheet gets them as it gets AirPods.
 static BOOL namesDevice(NSString *name) {
     if (![name isKindOfClass:NSString.class]) return NO;
     NSString *lower = name.lowercaseString;
-    for (NSString *kind in @[@"airpods", @"beats", @"homepod", @"appletv", @"earbuds", @"car", @"tv", @"vision"])
+    for (NSString *kind in @[@"airpods", @"beats", @"homepod", @"appletv", @"earbuds", @"car", @"tv", @"vision", @"earpods",
+                             @"hearingdevice", @"iphone", @"ipad", @"macbook", @"display"])
         if ([lower containsString:kind]) return YES;
     return NO;
 }
