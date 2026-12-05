@@ -20,3 +20,5 @@ static inline BOOL SGVideoSwitchHidden(void) { return SGVideoSwitchHiddenForLook
 // Spotify's flag (cover_art_tilt_enabled) is left alone: with it off the cover has no CoverArtTiltView, which the
 // redesign's cover rounding and the native look's hold to play faster hang on. Off until switched on.
 #define SGKeyHideFullScreenCover @"spotifyglass.hide.fullScreenCover"
+// Next and previous leave a paused song paused, as the Music app does (KeepPaused.x). Off until switched on.
+#define SGKeyKeepPausedOnSkip @"spotifyglass.player.keepPausedOnSkip"
