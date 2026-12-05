@@ -5,6 +5,9 @@
 
 static char kMarkKey;
 static const CGFloat kMinGlyph = 30, kMinCard = 80;
+// The longest Spotify's glyph stays masked after the product goes (AirPods into their case) while Spotify has not drawn
+// the device that took over: it takes about 1.2 s to, and shows its old glyph until then.
+static const CFTimeInterval kRedrawWait = 5;
 
 static void forEachLayer(CALayer *layer, NSUInteger depth, void (^fn)(CALayer *)) {
     fn(layer);
@@ -14,6 +17,9 @@ static void forEachLayer(CALayer *layer, NSUInteger depth, void (^fn)(CALayer *)
 @interface SGRSheetMark : NSObject
 @property (nonatomic, strong) UIImageView *glyph;
 @property (nonatomic, strong) NSMapTable<CALayer *, CALayer *> *masks;
+// What each masked layer showed when it was masked: Spotify drawing anew changes it.
+@property (nonatomic, strong) NSMapTable<CALayer *, id> *contents;
+@property (nonatomic) CFTimeInterval lost;
 @property (nonatomic, strong) id observer;
 @property (nonatomic, weak) UIViewController *picker;
 @property (nonatomic, copy) NSString *symbol;
@@ -61,11 +67,15 @@ static void markSheet(UIViewController *picker);
     for (CALayer *layer in _masks.keyEnumerator.allObjects) if (![acquired containsObject:layer]) {
         if (layer.mask == [_masks objectForKey:layer]) layer.mask = nil;
         [_masks removeObjectForKey:layer];
+        [_contents removeObjectForKey:layer];
     }
-    for (CALayer *layer in acquired) if (!layer.mask) {
-        CALayer *mask = [CALayer layer];
-        [_masks setObject:mask forKey:layer];
-        layer.mask = mask;
+    for (CALayer *layer in acquired) {
+        if (!layer.mask) {
+            CALayer *mask = [CALayer layer];
+            [_masks setObject:mask forKey:layer];
+            layer.mask = mask;
+        }
+        [_contents setObject:layer.contents ?: NSNull.null forKey:layer];
     }
     [CATransaction commit];
 }
@@ -147,6 +157,52 @@ static NSArray<CALayer *> *cardGlyphs(CALayer *card, SGRSheetMark *mark) {
     return glyphs;
 }
 
+// With nothing to draw over the card (the product gone, or the card between two layouts), Spotify's masked glyph is
+// still its old one until it draws the device that took over (new contents, or a new layer beside it): until then it
+// stays masked under the product's glyph, at most kRedrawWait. Spotify then crossfades: the old layer stays masked
+// until it has faded out, so it never shows. NO when nothing is masked.
+static BOOL holdGlyphs(SGRSheetMark *mark) {
+    NSArray<CALayer *> *held = mark.masks.keyEnumerator.allObjects;
+    if (!held.count) { mark.lost = 0; return NO; }
+    CFTimeInterval now = CACurrentMediaTime();
+    __weak SGRSheetMark *weakMark = mark;
+    if (!mark.lost) {
+        mark.lost = now;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((kRedrawWait + 0.1) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (weakMark.lost == now) [weakMark invalidate];
+        });
+    }
+    BOOL expired = now - mark.lost >= kRedrawWait, redrawn = NO;
+    for (CALayer *layer in held) {
+        [mark watch:layer key:@"contents"];
+        if (layer.superlayer) [mark watch:layer.superlayer key:@"sublayers"];
+        if (!layer.superlayer || (layer.contents ?: NSNull.null) != [mark.contents objectForKey:layer]) redrawn = YES;
+        // Only a shown, unmasked sibling in the same place with something drawn is Spotify's new glyph: one it keeps
+        // hidden, or places later, is not yet (watched, so it counts once it is).
+        for (CALayer *beside in layer.superlayer.sublayers) {
+            if (beside == layer || [held containsObject:beside] || !SGClassNamed(beside.class, @"ImageLayer")) continue;
+            for (NSString *key in @[@"bounds", @"position", @"hidden", @"opacity", @"contents", @"mask"]) [mark watch:beside key:key];
+            if (CGRectEqualToRect(beside.frame, layer.frame) && !beside.hidden && !beside.mask && beside.contents &&
+                MAX(beside.opacity, (beside.presentationLayer ?: beside).opacity) > 0) redrawn = YES;
+        }
+    }
+    if (!redrawn && !expired) return YES;
+    [mark.glyph removeFromSuperview];
+    NSMutableArray<CALayer *> *fading = [NSMutableArray array];
+    if (!expired)
+        for (CALayer *layer in held)
+            if (layer.superlayer && (layer.contents ?: NSNull.null) == [mark.contents objectForKey:layer] &&
+                (layer.presentationLayer ?: layer).opacity > 0) [fading addObject:layer];
+    [mark maskGlyphs:fading];
+    // Opacity fades without telling anyone: looked at again shortly, until it has gone.
+    if (fading.count)
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakMark invalidate];
+        });
+    else mark.lost = 0;
+    return YES;
+}
+
 static void markSheet(UIViewController *picker) {
     SGRSheetMark *mark = objc_getAssociatedObject(picker, &kMarkKey);
     if (!mark || mark.reconciling) return;
@@ -157,8 +213,13 @@ static void markSheet(UIViewController *picker) {
     UIImage *image = symbol ? SGSymbolImage(symbol) : nil;
     CALayer *indicator = image ? indicatorLayer(root, mark) : nil;
     NSArray *acquired = indicator ? cardGlyphs(playingCard(root, mark, indicator), mark) : nil;
+    if (!acquired.count) {
+        if (!holdGlyphs(mark)) [mark.glyph removeFromSuperview];
+        mark.reconciling = NO;
+        return;
+    }
+    mark.lost = 0;
     [mark maskGlyphs:acquired];
-    if (!acquired.count) { [mark.glyph removeFromSuperview]; mark.reconciling = NO; return; }
     UIImageView *glyph = mark.glyph;
     if (!glyph) {
         mark.glyph = glyph = [UIImageView new];
@@ -197,6 +258,7 @@ static void markSheet(UIViewController *picker) {
     SGRPlayerWatchProduct(picker, YES);
     SGRSheetMark *mark = [SGRSheetMark new];
     mark.masks = [NSMapTable strongToStrongObjectsMapTable];
+    mark.contents = [NSMapTable strongToStrongObjectsMapTable];
     mark.picker = picker;
     __weak UIViewController *weakPicker = picker;
     mark.observer = [NSNotificationCenter.defaultCenter addObserverForName:SGRLocalProductChanged object:nil queue:nil
