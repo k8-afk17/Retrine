@@ -10,11 +10,42 @@ static SGDJProof *sReportedProof;
 static NSString *sReportedSeenUID;
 static BOOL sReportedJump, sReportedAmbiguous;
 static SPTPlayerState *sReportRedraw;
+static os_unfair_lock sPreviousLock = OS_UNFAIR_LOCK_INIT;
+static __weak id sPreviousPlayer;
 static SPTPlayerTrack *sPreviousTarget;
+static NSString *sAcceptedRevision;
+static SPTPlayerTrack *sAcceptedTrack;
 static BOOL sWasPaused;
+@class SGDJSourceReceipt, SGDJRenderReceipt;
+static SGDJSourceReceipt *sSource;
+static BOOL validSource(SGDJSourceReceipt *source);
+static BOOL validRender(SGDJRenderReceipt *receipt);
+static SGDJRenderReceipt *envelopeReceipt(id envelope);
 static NSArray *acceptedPhysical(SPTPlayerState *state);
+static BOOL needsQueueRecovery(void);
+static void redrawInvalidEnvelope(void) {
+    if (sDJActive && validSource(sSource) &&
+        !validRender(envelopeReceipt([(NSObject *)sSource valueForKey:@"envelope"]))) redrawSources();
+}
+static NSString *reportRevision(SPTPlayerState *state) {
+    return [state respondsToSelector:NSSelectorFromString(@"queueRevision")] ? [state valueForKey:@"queueRevision"] : nil;
+}
 
 static NSString *usableID(id value) { return [value isKindOfClass:NSString.class] && [value length] ? value : nil; }
+static void setPreviousTarget(id player,SPTPlayerTrack *target) {
+    os_unfair_lock_lock(&sPreviousLock);
+    sPreviousPlayer = player; sPreviousTarget = target;
+    os_unfair_lock_unlock(&sPreviousLock);
+}
+static SPTPlayerTrack *takePreviousTarget(id player) {
+    SPTPlayerTrack *target = nil;
+    os_unfair_lock_lock(&sPreviousLock);
+    if (sPreviousPlayer == player) {
+        target = sPreviousTarget; sPreviousTarget = nil; sPreviousPlayer = nil;
+    }
+    os_unfair_lock_unlock(&sPreviousLock);
+    return target;
+}
 static void clearSetRows(void) {
     forgetOrder();
     sQueue = sInjected = @[];
@@ -22,7 +53,7 @@ static void clearSetRows(void) {
     sAheadContext = nil;
     [sHidden removeAllObjects]; [sPlayedBefore removeAllObjects]; [sPlayed removeAllObjects];
     [sVoiced removeAllObjects]; [sCarded removeAllObjects]; [sCardTracks removeAllObjects];
-    sLastArrival = nil; sPreviousTarget = nil; sProjectionInput = sProjection = nil;
+    sLastArrival = nil; takePreviousTarget(sessionPlayer); sProjectionInput = sProjection = nil;
     sReportSnapshotValid = NO;
     sReportedTrack = nil; sReportedFuture = sReportedReverse = sReportedPhysical = sShownRows = nil;
     sReportedIntent = nil; sReportedTarget = sReportedPrepared = nil; sReportedProof = nil; sReportedSeenUID = nil;
@@ -108,10 +139,14 @@ static void snapshotIntent(void) {
     sReportedTarget = snapshotRow(sIntent.target); sReportedPrepared = snapshotRow(sIntent.prepared);
     sReportedProof = sIntent.proof; sReportedSeenUID = sIntent.proof.seenUID; sReportedAmbiguous = sIntent.proof.ambiguous;
 }
+static BOOL sameReportedRows(SPTPlayerState *state) {
+    return equalRow(state.track,sReportedTrack) && equalRows(state.future,sReportedFuture) && equalRows(state.reverse,sReportedReverse);
+}
 static BOOL updateProjection(SPTPlayerState *raw, NSArray *physical) {
     BOOL reportRedraw = sReportRedraw && sReportRedraw == raw;
     sReportRedraw = nil; // Consume before delivering the envelope: reader callbacks may edit or report again.
-    if (reportRedraw && sReportSnapshotValid && sameReportedIntent() && equalRows(physical,sReportedPhysical)) return NO;
+    BOOL cachedReport = sReportSnapshotValid && sameReportedIntent() && (reportRedraw || sameReportedRows(raw));
+    if (reportRedraw && cachedReport && equalRows(physical,sReportedPhysical)) return NO;
     sReportSnapshotValid = NO;
     sProjectionRetry = nil;
     sProjectionInput = raw;
@@ -124,6 +159,7 @@ static BOOL updateProjection(SPTPlayerState *raw, NSArray *physical) {
     BOOL changed = prefix != sHandPrefix.count || !equalRows(rows,sShownRows);
     if (changed) sShownRows = snapshotRows(rows);
     if (changed) { invalidateProjection(); SGPlayerProjectionChanged(); }
+    if (cachedReport && (reportRedraw || !changed)) { sReportedPhysical = snapshotRows(physical); sReportSnapshotValid = YES; }
     return changed;
 }
 static SPTPlayerState *djLens(id source, SPTPlayerState *raw) {
@@ -145,6 +181,7 @@ static void leaveDJ(void) {
     [sAvatarViews removeAllObjects]; sCardAvatar = nil; sCardTitle = sCardAvatarURL = nil;
     [sNamed removeAllObjects]; [sArtists removeAllObjects]; [sNameAsked removeAllObjects]; [sNameFailed removeAllObjects];
     sWrapper = nil; sSetDeterminate = NO; sessionPlayer = nil; sessionContext = nil;
+    sAcceptedRevision = nil; sAcceptedTrack = nil;
 }
 @interface SGDJHistory : NSObject <SGPlayerStateObserver>
 @end
@@ -152,6 +189,7 @@ static void leaveDJ(void) {
 - (void)playerStateDidReport:(SPTPlayerState *)state {
     id<SPTPlayer> source;
     if (!SGCurrentPlayerPublication(state,&source)) return;
+    uint64_t publication = SGPlayerPublicationSerial();
     NSString *context = source && isDJSession(state) ? SGURIString(state.contextURI) : nil;
     if (sDJActive && (source != sessionPlayer || ![sessionContext isEqual:context])) leaveDJ();
     if (!context) return;
@@ -164,14 +202,16 @@ static void leaveDJ(void) {
     }
     BOOL wasDeterminate = sSetDeterminate;
     BOOL sameReport = sReportSnapshotValid && (!sProjectionRetry || sProjectionRetry.timeIntervalSinceNow > 0) &&
-        equalRow(state.track,sReportedTrack) &&
-        equalRows(state.future,sReportedFuture) && equalRows(state.reverse,sReportedReverse);
+        sameReportedRows(state);
     BOOL landed = !sameReport && observeSet(state);
-    if (wasDeterminate != sSetDeterminate) invalidateProjection();
-    uint64_t publication = SGPlayerPublicationSerial();
+    BOOL determinacyChanged = wasDeterminate != sSetDeterminate;
     NSUInteger epoch = sSetEpoch, session = sQueueSessionGeneration;
     BOOL (^current)(void) = ^{ return (BOOL)(source == sessionPlayer && publication == SGPlayerPublicationSerial() &&
         session == sQueueSessionGeneration && epoch == sSetEpoch); };
+    if (determinacyChanged) {
+        invalidateProjection();
+        if (!current()) { redrawInvalidEnvelope(); return; }
+    }
     BOOL paused = state.isPaused && !sWasPaused;
     sWasPaused = state.isPaused;
     BOOL intentUnchanged = sameReport && sameReportedIntent();
@@ -183,8 +223,7 @@ static void leaveDJ(void) {
     NSString *arrival = trackKey(state.track);
     BOOL skipRemoved = NO;
     if (![arrival isEqual:sLastArrival]) {
-        BOOL backward = sameTrack(sPreviousTarget,state.track);
-        sPreviousTarget = nil;
+        BOOL backward = sameTrack(takePreviousTarget(source),state.track);
         BOOL hidden = isHidden(state.track);
         SPTPlayerTrack *paired = state.future.firstObject;
         BOOL knownVoice = isCardRow(state.track) && hidden && sameTrack(state.track,[sCardTracks objectForKey:state.track.UID]) &&
@@ -216,10 +255,17 @@ static void leaveDJ(void) {
     }
     if (skipRemoved && !jump) jump = wantedNext() ?: coreNextUnplayed(state);
     SGDJPlaybackIntent *planned = sIntent;
-    if (landed) { SGDJPickCancel(); finishSegment(sSkip,YES); if (!current()) return; }
-    BOOL setChanged = landed || wasDeterminate != sSetDeterminate;
+    if (landed) { SGDJPickCancel(); finishSegment(sSkip,YES); }
+    BOOL setChanged = landed || determinacyChanged;
+    if (!current()) {
+        if (setChanged || changed) redrawInvalidEnvelope();
+        return;
+    }
     if (setChanged) SGPlayerProjectionChanged();
-    if (setChanged || changed) {
+    NSString *revision = reportRevision(state);
+    BOOL identityChanged = !equalField(sAcceptedRevision,revision) || !sameTrack(sAcceptedTrack,state.track);
+    if (identityChanged) { sAcceptedRevision = [revision copy]; sAcceptedTrack = [state.track copy]; }
+    if (setChanged || changed || (identityChanged && needsQueueRecovery())) {
         sReportRedraw = state;
         redrawSources();
         sReportRedraw = nil;

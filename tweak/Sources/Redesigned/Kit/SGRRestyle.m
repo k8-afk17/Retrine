@@ -845,6 +845,7 @@ static float sg_inkCells[kInkRows][kInkColumns];
 static float sg_inkRowsRGB[kInkRows][3];
 static float sg_inkCellsRGB[kInkRows][kInkColumns][3];
 static BOOL sg_inkHave;
+static BOOL sg_inkRetried;
 static NSUInteger sg_inkTicks;
 
 static CGFloat inkLuma(const uint8_t *p) {
@@ -868,11 +869,12 @@ static void notifyInk(void) {
 
 // The source drawn kInkColumns by kInkRows pixels, as the render server shows it (Metal and video layers included, which a
 // layer's own renderInContext: leaves out).
-static void readField(void) {
-    UIView *source = sg_inkSource;
-    if (!sourceShows(source)) return;
+typedef NS_ENUM(NSUInteger, InkRead) { InkSkipped, InkIncomplete, InkComplete };
+
+static InkRead readField(UIView *source, BOOL settled) {
+    if (!sourceShows(source)) return InkSkipped;
     CGSize bounds = source.bounds.size;
-    if (bounds.width < 1 || bounds.height < 1) return;
+    if (bounds.width < 1 || bounds.height < 1) return InkSkipped;
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
     format.scale = 1;
     format.opaque = YES;
@@ -880,16 +882,18 @@ static void readField(void) {
     UIImage *image = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(kInkColumns, kInkRows) format:format]
         imageWithActions:^(UIGraphicsImageRendererContext *context) {
         CGContextScaleCTM(context.CGContext, kInkColumns / bounds.width, kInkRows / bounds.height);
-        drawn = [source drawViewHierarchyInRect:source.bounds afterScreenUpdates:NO];
+        drawn = [source drawViewHierarchyInRect:source.bounds afterScreenUpdates:settled];
     }];
+    if (sg_inkSource != source) return InkSkipped;
     CGImageRef cg = image.CGImage;
-    if (!drawn || !cg) return;
+    if (!drawn || !cg) return InkIncomplete;
+    sg_inkRetried = NO;
     uint8_t pixels[kInkColumns * kInkRows * 4] = {0};
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef bitmap = CGBitmapContextCreate(pixels, kInkColumns, kInkRows, 8, kInkColumns * 4, space,
                                                 kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
     CGColorSpaceRelease(space);
-    if (!bitmap) return;
+    if (!bitmap) return InkSkipped;
     CGContextDrawImage(bitmap, CGRectMake(0, 0, kInkColumns, kInkRows), cg);
     CGContextRelease(bitmap);
     float rows[kInkRows], cells[kInkRows][kInkColumns], rowsRGB[kInkRows][3], cellsRGB[kInkRows][kInkColumns][3];
@@ -914,13 +918,14 @@ static void readField(void) {
             for (int c = 0; c < 3 && !moved; c++) moved = fabsf(cellsRGB[y][x][c] - sg_inkCellsRGB[y][x][c]) > kInkReportDelta;
         }
     }
-    if (!moved) return;
+    if (!moved) return InkComplete;
     memcpy(sg_inkRows, rows, sizeof rows);
     memcpy(sg_inkCells, cells, sizeof cells);
     memcpy(sg_inkRowsRGB, rowsRGB, sizeof rowsRGB);
     memcpy(sg_inkCellsRGB, cellsRGB, sizeof cellsRGB);
     sg_inkHave = YES;
     notifyInk();
+    return InkComplete;
 }
 
 // The Music app draws this ink as white added to the backdrop (plusL), which the render server works out again on
@@ -929,23 +934,35 @@ static void readField(void) {
 // dim over the light one for up to a quarter second. While the backdrop changes the readings follow it at the
 // crossfade a little more closely: every kInkFollow up to and including its end. In Low Power Mode only the end is read.
 static const NSTimeInterval kInkFollow = kInkEvery / 2;
+static const NSTimeInterval kInkRetryDelay = 0.05;
 static CFTimeInterval sg_inkFollowUntil;
 static NSTimer *sg_inkFollowTimer;
 
 static void followStep(void) {
     NSTimeInterval left = sg_inkFollowUntil - CACurrentMediaTime();
-    NSTimeInterval interval = NSProcessInfo.processInfo.lowPowerModeEnabled ? MAX(0, left) : MIN(kInkFollow, MAX(0, left));
+    NSTimeInterval interval = sg_inkRetried ? kInkRetryDelay :
+        (NSProcessInfo.processInfo.lowPowerModeEnabled ? MAX(0, left) : MIN(kInkFollow, MAX(0, left)));
     sg_inkFollowTimer = [NSTimer timerWithTimeInterval:interval repeats:NO block:^(NSTimer *timer) {
         sg_inkFollowTimer = nil;
+        UIView *source = sg_inkSource;
         BOOL more = CACurrentMediaTime() < sg_inkFollowUntil;
-        readField();
-        if (more && sg_inkSource && !sg_inkFollowTimer) followStep();
+        BOOL settled = !more && !sg_inkTimer;
+        BOOL retry = sg_inkRetried;
+        sg_inkRetried = NO;
+        InkRead result = readField(source, settled);
+        if (!source || source != sg_inkSource || sg_inkFollowTimer) return;
+        if (more) followStep();
+        else if (settled && !sg_inkTimer && result == InkIncomplete) {
+            sg_inkRetried = YES;
+            if (!retry) followStep();
+        }
     }];
     [NSRunLoop.mainRunLoop addTimer:sg_inkFollowTimer forMode:NSRunLoopCommonModes];
 }
 
 void SGRBackdropInkFollow(CFTimeInterval duration) {
     if (!sg_inkSource) return;
+    sg_inkRetried = NO;
     sg_inkFollowUntil = MAX(sg_inkFollowUntil, CACurrentMediaTime() + duration);
     if (!sg_inkFollowTimer) followStep();
 }
@@ -955,18 +972,22 @@ static void inkTick(void) {
     sg_inkTicks++;
     if (NSProcessInfo.processInfo.lowPowerModeEnabled && sg_inkTicks % 4) return;
     if (sg_inkFollowTimer) return;
-    readField();
+    readField(sg_inkSource, NO);
 }
 
 static void scheduleInkTree(void);
 
 void SGRBackdropInkSetSource(UIView *source, BOOL moving) {
     moving = source && moving;
-    if (source == sg_inkSource && moving == sg_inkTimer.valid && (source || !sg_inkFollowTimer)) return;
+    if (source && source == sg_inkSource && moving == sg_inkTimer.valid) {
+        if (sg_inkRetried && !sg_inkFollowTimer) SGRBackdropInkFollow(0);
+        return;
+    }
     if (!source || sg_inkSource != source) {
         [sg_inkFollowTimer invalidate];
         sg_inkFollowTimer = nil;
         sg_inkFollowUntil = 0;
+        sg_inkRetried = NO;
         sg_inkHave = NO;
         sg_inkSource = source;
         if (source) scheduleInkTree();

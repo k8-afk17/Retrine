@@ -46,6 +46,7 @@
 #import "Shared/Navigation/TabIcons.h"
 #import "Shared/Player/PlayerState.h"
 #import <AVFoundation/AVFoundation.h>
+#import <stdatomic.h>
 #import <objc/message.h>
 
 static const CGFloat kLyricsGlyphSize = 20;
@@ -571,6 +572,12 @@ static __weak UIView *sg_routeOwner;
 static NSString *sg_portID;
 static NSUInteger sg_routeGeneration;
 static NSString *sg_portSymbol, *sg_remoteSymbol;
+static BOOL sg_portIsProduct;
+static NSString *sg_sheetSymbol;
+static NSUInteger sg_sheetSymbolEpoch;
+static _Atomic BOOL sg_backgrounded;
+static __weak UIViewController *sg_sheet;
+NSNotificationName const SGRLocalProductChanged = @"SGRLocalProductChanged";
 
 // The stand-in over `drawn`, while one is shown there; nil once the Music app's glyphs are switched off.
 static SGRGlyphView *shownStandIn(UIView *drawn) {
@@ -647,8 +654,7 @@ static void setConnectInk(UIImageView *drawn, UIColor *ink) {
     drawConnect(drawn);
 }
 
-static NSString *remoteSymbol(void) {
-    id entity = SGRRemoteConnectEntity();
+static NSString *remoteSymbol(id entity) {
     if (![entity respondsToSelector:@selector(deviceType)]) return nil;
     if ([entity respondsToSelector:@selector(isGroup)] && ((BOOL (*)(id, SEL))objc_msgSend)(entity, @selector(isGroup)))
         return @"hifispeaker.2.fill";
@@ -660,16 +666,13 @@ static NSString *remoteSymbol(void) {
     return type < sizeof(types) / sizeof(*types) ? types[type] : types[0];
 }
 
-static void updateRemote(void) {
-    NSString *remote = remoteSymbol();
-    if (sg_remoteSymbol == remote || [sg_remoteSymbol isEqual:remote]) return;
-    sg_remoteSymbol = remote;
-    SGRPlayerRefreshConnect();
+static BOOL bluetoothPort(NSString *port) {
+    return [port isEqual:AVAudioSessionPortBluetoothA2DP] || [port isEqual:AVAudioSessionPortBluetoothLE] ||
+           [port isEqual:AVAudioSessionPortBluetoothHFP];
 }
 
 static NSString *portSymbol(NSString *port) {
-    if ([port isEqual:AVAudioSessionPortBluetoothA2DP] || [port isEqual:AVAudioSessionPortBluetoothLE] ||
-        [port isEqual:AVAudioSessionPortBluetoothHFP]) return @"hifispeaker.fill";
+    if (bluetoothPort(port)) return @"hifispeaker.fill";
     if ([port isEqual:AVAudioSessionPortHeadphones]) return @"headphones";
     if ([port isEqual:AVAudioSessionPortCarAudio]) return @"car.fill";
     if ([port isEqual:AVAudioSessionPortHDMI] || [port isEqual:AVAudioSessionPortDisplayPort]) return @"tv";
@@ -701,7 +704,7 @@ static NSString *drawable(NSArray<NSString *> *names) {
 static BOOL namesDevice(NSString *name) {
     if (![name isKindOfClass:NSString.class]) return NO;
     NSString *lower = name.lowercaseString;
-    for (NSString *kind in @[@"airpods", @"beats", @"homepod", @"appletv", @"headphones", @"earbuds", @"car", @"tv", @"vision"])
+    for (NSString *kind in @[@"airpods", @"beats", @"homepod", @"appletv", @"earbuds", @"car", @"tv", @"vision"])
         if ([lower containsString:kind]) return YES;
     return NO;
 }
@@ -710,13 +713,13 @@ static BOOL namesDevice(NSString *name) {
 static NSUInteger appleProduct(id text) {
     if (![text isKindOfClass:NSString.class]) return 0;
     NSString *string = text;
-    unsigned value = 0;
-    NSRange hex = [string rangeOfString:@"0x" options:NSCaseInsensitiveSearch];
-    if (hex.location != NSNotFound) [[NSScanner scannerWithString:[string substringFromIndex:hex.location]] scanHexInt:&value];
-    else {
-        NSArray *parts = [string componentsSeparatedByCharactersInSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet];
-        for (NSString *part in parts.reverseObjectEnumerator) if (part.length) { value = (unsigned)part.integerValue; break; }
-    }
+    for (NSString *prefix in @[@"76,", @"Device1,"])
+        if ([string hasPrefix:prefix]) { string = [string substringFromIndex:prefix.length]; break; }
+    BOOL hex = [string.lowercaseString hasPrefix:@"0x"];
+    if (hex) string = [string substringFromIndex:2];
+    NSCharacterSet *digits = [NSCharacterSet characterSetWithCharactersInString:hex ? @"0123456789abcdefABCDEF" : @"0123456789"];
+    if (!string.length || [string rangeOfCharacterFromSet:digits.invertedSet].location != NSNotFound) return 0;
+    unsigned long value = strtoul(string.UTF8String, NULL, hex ? 16 : 10);
     return value >= 0x2000 && value <= 0x20FF ? value : 0;
 }
 
@@ -725,13 +728,15 @@ static NSUInteger appleProduct(id text) {
 // product ID (the log's "Bluetooth LE ... product" line) and its names, listed before iOS ships them if they are known.
 static NSArray<NSString *> *productSymbols(NSUInteger product) {
     switch (product) {
-        case 0x2002: case 0x200F: return @[@"airpods.gen2", @"airpods"];
+        case 0x2002: return @[@"airpods"];
+        case 0x200F: return @[@"airpods.gen2", @"airpods"];
         case 0x2013: return @[@"airpods.gen3", @"airpods"];
         case 0x2019: case 0x201B: case 0x201C: return @[@"airpods.gen4", @"airpods.gen3", @"airpods"];
         case 0x200E: case 0x2014: case 0x2024: case 0x2027: return @[@"airpods.pro", @"airpodspro"];
         case 0x200A: case 0x201F: return @[@"airpods.max", @"airpodsmax"];
         case 0x200B: return @[@"beats.powerbeatspro", @"beats.powerbeats", @"beats.earphones"];
-        case 0x2003: case 0x200D: return @[@"beats.powerbeats3", @"beats.powerbeats", @"beats.earphones"];
+        case 0x2003: return @[@"beats.powerbeats3", @"beats.powerbeats", @"beats.earphones"];
+        case 0x200D: return @[@"powerbeats", @"beats.headphones"];
         case 0x2011: case 0x2016: return @[@"beats.studiobuds", @"beats.earphones"];
         case 0x2012: return @[@"beats.fitpro", @"beats.earphones"];
         case 0x2005: case 0x2010: return @[@"beats.earphones"];
@@ -768,6 +773,7 @@ static NSString *nameSymbol(NSString *name) {
         return drawable(generations(@"airpods.gen%ld", rest, 2, @[@"airpods"]));
     }
     if ([lower containsString:@"powerbeats"]) return drawable(productSymbols(0x200B));
+    if ([lower containsString:@"beats fit pro"]) return drawable(productSymbols(0x2012));
     if ([lower containsString:@"beats"]) return drawable(@[@"beats.headphones", @"headphones"]);
     return nil;
 }
@@ -844,35 +850,38 @@ static NSString *mediaRemoteSymbol(Class controller, NSArray *devices) {
 
 // The accessory's product as it reports it over Bluetooth LE, looked up in the system's own table of Apple's and
 // Beats' products ("76,<product>"), so every model has its glyph, as the Music app's player shows it.
-static NSString *bluetoothSymbol(Class controller, AVAudioSessionPortDescription *device) {
-    NSString *port = device.portType;
-    if (![port isEqual:AVAudioSessionPortBluetoothA2DP] && ![port isEqual:AVAudioSessionPortBluetoothLE] &&
-        ![port isEqual:AVAudioSessionPortBluetoothHFP]) return nil;
-    // AirPods answer more than one ID (0x201B and 0x201C for AirPods 4): taken when all of them draw the same glyph.
-    NSString *symbol;
-    for (NSNumber *answer in SGRAppleProductsOf(device.portName, device.UID)) {
-        NSUInteger product = answer.unsignedIntegerValue;
-        // The table's answer is the product's own glyph, even one named by an identifier rather than a word.
-        NSString *name = product ? sendTo(controller, @"_symbolNameForProductIdentifier:", [NSString stringWithFormat:@"76,%lu", (unsigned long)product]) : nil;
-        name = product ? drawable(@[name ?: @""]) ?: drawable(productSymbols(product)) : nil;
-        if (!name || (symbol && ![symbol isEqual:name])) return nil;
-        symbol = name;
-    }
-    return symbol;
+NSString *SGRPlayerBluetoothProductSymbol(NSUInteger product) {
+    NSString *name = sendTo(NSClassFromString(@"MPAVRoutingController"), @"_symbolNameForProductIdentifier:",
+                            [NSString stringWithFormat:@"76,%lu", (unsigned long)product]);
+    if (namesDevice(name) && drawable(@[name])) return name;
+    NSString *fallback = drawable(productSymbols(product));
+    return [fallback isEqual:@"headphones"] ? nil : fallback;
 }
 
-// The best glyph for `routes` (the active route and the system's) and the session's output `device`, and in `source`
-// which of them gave it, for the log.
-static NSString *deviceSymbol(NSArray *routes, AVAudioSessionPortDescription *device, NSString **source) {
+static NSString *directSymbol(Class controller, id route, NSString **source) {
+    NSString *name = mediaRemoteSymbol(controller, mediaRemoteDevices(route));
+    if (name) { *source = @"mediaremote"; return name; }
+    name = routeSymbol(controller, route);
+    if (name) *source = @"route";
+    return name;
+}
+
+static NSString *deviceSymbol(id active, AVAudioSessionPortDescription *device, NSString **source, BOOL *product) {
     Class controller = NSClassFromString(@"MPAVRoutingController");
     NSString *name;
-    for (id route in routes) if ((name = mediaRemoteSymbol(controller, mediaRemoteDevices(route)))) { *source = @"mediaremote"; return name; }
-    for (id route in routes) if ((name = routeSymbol(controller, route))) { *source = @"route"; return name; }
-    if ((name = bluetoothSymbol(controller, device))) { *source = @"bluetooth le"; return name; }
+    *product = YES;
+    if (active && (name = directSymbol(controller, active, source))) return name;
+    if (bluetoothPort(device.portType) && (name = SGRAppleProductSymbolForUID(device.UID))) { *source = @"bluetooth le"; return name; }
     if ((name = outputDevicesSymbol(controller))) { *source = @"avoutput"; return name; }
+    id system = sendTo(controller, @"systemRoute", nil);
+    if (system && system != active && (name = directSymbol(controller, system, source))) return name;
     if ((name = nameSymbol(device.portName))) { *source = @"name"; return name; }
+    NSMutableArray *routes = [NSMutableArray array];
+    if (active) [routes addObject:active];
+    if (system && system != active) [routes addObject:system];
     for (id route in routes) if ((name = flagSymbol(route))) { *source = @"flag"; return name; }
     *source = @"generic";
+    *product = NO;
     for (id route in routes) {
         name = sendTo(controller, @"_symbolNameForRoute:", route);
         if ([name isKindOfClass:NSString.class] && ![name isEqual:kConnectSymbol] && ![name isEqual:@"airplay.audio"] && drawable(@[name])) return name;
@@ -880,50 +889,54 @@ static NSString *deviceSymbol(NSArray *routes, AVAudioSessionPortDescription *de
     return portSymbol(device.portType);
 }
 
-static NSArray *systemRoutes(id active) {
-    NSMutableArray *routes = [NSMutableArray array];
-    if (active) [routes addObject:active];
-    id system = sendTo(NSClassFromString(@"MPAVRoutingController"), @"systemRoute", nil);
-    if (system && system != active) [routes addObject:system];
-    return routes;
-}
-
-// What is at hand on main for `device` without asking the system: its Bluetooth product as already read, else its name,
-// else its kind of port. Nil for this iPhone's own speaker.
-static NSString *quickSymbol(AVAudioSessionPortDescription *device) {
+static NSString *quickProduct(AVAudioSessionPortDescription *device) {
     NSString *port = device.portType;
     if ([port isEqual:AVAudioSessionPortBuiltInSpeaker] || [port isEqual:AVAudioSessionPortBuiltInReceiver]) return nil;
-    return bluetoothSymbol(NSClassFromString(@"MPAVRoutingController"), device) ?: nameSymbol(device.portName) ?: portSymbol(port);
+    return (bluetoothPort(port) ? SGRAppleProductSymbolForUID(device.UID) : nil) ?: nameSymbol(device.portName);
 }
 
 NSString *SGRPlayerLocalProductSymbol(void) {
-    if (remoteSymbol() || !SGEnabled(SGRKeyPlayerMusicIcons)) return nil;
-    AVAudioSessionPortDescription *device = AVAudioSession.sharedInstance.currentRoute.outputs.firstObject;
-    NSString *port = device.portType;
-    // An output that changed since the player last looked (AirPods back from their case) is looked up here at once:
-    // Spotify's sheet draws it before the route change reaches the player.
-    // Nothing kept yet for it either (Music app icons switched on with the player closed): looked up here too.
-    // A generic glyph kept (its Bluetooth read failed) is looked up again, so the model tries the read again (kLookAgain).
-    NSString *kept = [sg_portID isEqual:device.UID ?: port] ? sg_portSymbol : nil;
-    NSString *symbol = kept && ![kept isEqual:portSymbol(port)] ? kept : quickSymbol(device);
-    if (!symbol || [symbol isEqual:portSymbol(port)] || [symbol isEqual:kConnectSymbol] || [symbol isEqual:@"person.2.fill"]) return nil;
-    return symbol;
+    return sg_sheetSymbolEpoch == SGRAppleProductsEpoch() ? sg_sheetSymbol : nil;
 }
 
-static void requestRoute(void) {
+static void publishSymbol(NSString *symbol, NSString *port, NSUInteger epoch) {
+    if ([symbol isEqual:portSymbol(port)] || [symbol isEqual:@"headphones"] || [symbol isEqual:kConnectSymbol] ||
+        [symbol isEqual:@"person.2.fill"]) symbol = nil;
+    BOOL sameEpoch = sg_sheetSymbolEpoch == epoch;
+    sg_sheetSymbolEpoch = epoch;
+    if ((!symbol || sameEpoch) && (symbol == sg_sheetSymbol || [symbol isEqual:sg_sheetSymbol])) return;
+    sg_sheetSymbol = [symbol copy];
+    [NSNotificationCenter.defaultCenter postNotificationName:SGRLocalProductChanged object:nil];
+}
+
+static void requestRoute(BOOL resolveProduct) {
     NSUInteger generation = ++sg_routeGeneration;
-    if (!sg_routeOwner.window) return;
+    NSUInteger epoch = SGRAppleProductsEpoch();
+    id remote = SGRRemoteConnectEntity();
+    sg_remoteSymbol = remoteSymbol(remote);
+    if (atomic_load(&sg_backgrounded) || !SGEnabled(SGRKeyPlayerMusicIcons)) {
+        SGRAppleProductsStop();
+        sg_portSymbol = nil;
+        publishSymbol(nil, nil, epoch);
+        SGRPlayerRefreshConnect();
+        return;
+    }
     AVAudioSessionPortDescription *device = AVAudioSession.sharedInstance.currentRoute.outputs.firstObject;
-    NSString *port = device.portType, *uid = device.UID ?: port;
+    NSString *port = device.portType;
+    NSString *rememberedUID = bluetoothPort(port) ? nil : (device.UID ?: port);
+    BOOL visible = sg_routeOwner.window || sg_sheet;
+    if (resolveProduct && !remote && bluetoothPort(port)) SGRAppleProductsSelect(device.portName, device.UID, epoch, visible);
+    else SGRAppleProductsStop();
     BOOL local = [port isEqual:AVAudioSessionPortBuiltInSpeaker] || [port isEqual:AVAudioSessionPortBuiltInReceiver];
-    // The device's glyph is the stand-in's, shown only with Music app icons on: off, nothing is looked up, Bluetooth included.
-    BOOL products = SGEnabled(SGRKeyPlayerMusicIcons);
-    // Only what is at hand here; the system's routes and devices are asked off the main thread, below.
-    if (!sg_portSymbol || ![sg_portID isEqual:uid]) sg_portSymbol = (products ? quickSymbol(device) : nil) ?: portSymbol(port);
-    sg_portID = [uid copy];
-    sg_remoteSymbol = remoteSymbol();
+    if (epoch != sg_sheetSymbolEpoch || !sg_portSymbol || ![sg_portID isEqual:rememberedUID]) {
+        NSString *specific = resolveProduct ? quickProduct(device) : nil;
+        sg_portIsProduct = specific != nil;
+        sg_portSymbol = specific ?: portSymbol(port);
+    }
+    sg_portID = [rememberedUID copy];
+    publishSymbol(!remote && sg_portIsProduct ? sg_portSymbol : nil, port, epoch);
     SGRPlayerRefreshConnect();
-    if (local || !products) return;
+    if (!resolveProduct || remote || !visible || local) return;
     Class controller = NSClassFromString(@"MPAVRoutingController");
     SEL get = NSSelectorFromString(@"getActiveRouteWithCompletion:");
     if (![controller respondsToSelector:get]) return;
@@ -933,16 +946,19 @@ static void requestRoute(void) {
             // Switched off since it was asked: no device is looked up, its Bluetooth product included.
             if (!SGEnabled(SGRKeyPlayerMusicIcons)) return;
             NSString *name, *source = @"route kind";
+            BOOL product = NO;
             if (askFlag(route, @"isSplitRoute")) name = @"person.2.fill";
             else if (askFlag(route, @"isDeviceSpeakerRoute")) name = portSymbol(port);
-            else name = deviceSymbol(systemRoutes(route), device, &source);
+            else name = deviceSymbol(route, device, &source, &product);
             NSString *line = [NSString stringWithFormat:@"%@ %@ product %@ -> %@ from %@", NSStringFromClass([route class]),
                               port, sendTo(route, @"productIdentifier", nil), name, source];
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (generation != sg_routeGeneration || !sg_routeOwner.window) return;
+                if (generation != sg_routeGeneration || epoch != SGRAppleProductsEpoch() || (!sg_routeOwner.window && !sg_sheet)) return;
                 static NSString *logged;
                 if (![logged isEqual:line]) SGLog(@"redesign player: route %@", logged = line);
                 sg_portSymbol = [name copy];
+                sg_portIsProduct = product;
+                publishSymbol(product ? name : nil, port, epoch);
                 SGRPlayerRefreshConnect();
             });
         });
@@ -950,11 +966,23 @@ static void requestRoute(void) {
     ((void (*)(id, SEL, id))objc_msgSend)(controller, get, reply);
 }
 
-// Also when the output's Bluetooth product changes (the observer in %ctor).
+void SGRPlayerWatchProduct(UIViewController *sheet, BOOL visible) {
+    if (visible) { sg_sheet = sheet; requestRoute(YES); }
+    else if (sg_sheet == sheet) {
+        sg_sheet = nil;
+        if (!sg_routeOwner.window) SGRAppleProductsStop();
+    }
+}
+
+static void updateRemote(void) {
+    NSString *remote = remoteSymbol(SGRRemoteConnectEntity());
+    if (remote != sg_remoteSymbol && ![remote isEqual:sg_remoteSymbol]) requestRoute(YES);
+}
+
 void SGRPlayerMusicIconsChanged(void) {
-    SGRAppleProductsStop();
+    if (!SGRedesignedUI()) return;
     sg_portSymbol = nil;
-    requestRoute();
+    requestRoute(YES);
 }
 
 static void routeWindowChanged(SGRGlyphButton *button) {
@@ -968,8 +996,9 @@ static void routeWindowChanged(SGRGlyphButton *button) {
         sg_routeOwner = sg_routeButtons.anyObject;
     }
     NSUInteger generation = ++sg_routeGeneration;
-    if (sg_routeOwner) dispatch_async(dispatch_get_main_queue(), ^{
-        if (generation == sg_routeGeneration) requestRoute();
+    if (!sg_routeOwner.window && !sg_sheet) SGRAppleProductsStop();
+    else dispatch_async(dispatch_get_main_queue(), ^{
+        if (generation == sg_routeGeneration) requestRoute(YES);
     });
 }
 
@@ -1603,17 +1632,26 @@ static void placeQueueGlyph(UIView *host, UIView *spotifyQueue, CGPoint center) 
     if (!SGRedesignedUI()) return;
     %init;
     [NSNotificationCenter.defaultCenter addObserverForName:SGRConnectEntityChanged object:nil queue:nil usingBlock:^(NSNotification *note) {
-        updateRemote(); // PlayerConnectVolume delivers current-entity changes on main.
+        if (NSThread.isMainThread) requestRoute(YES);
+        else dispatch_async(dispatch_get_main_queue(), ^{ requestRoute(YES); });
     }];
-    // A product read again (or found not to be Apple's) drops what was kept for the output, so the Connect sheet looks it
-    // up afresh even with the player closed, where requestRoute stops before it.
     [NSNotificationCenter.defaultCenter addObserverForName:SGRAppleProductChangedNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
-        dispatch_async(dispatch_get_main_queue(), ^{ SGRPlayerMusicIconsChanged(); });
+        requestRoute(note.object != nil);
+    }];
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+        atomic_store(&sg_backgrounded, YES);
+        SGRAppleProductsInvalidate();
+        dispatch_async(dispatch_get_main_queue(), ^{ SGRAppleProductsStop(); });
     }];
     for (NSString *name in @[AVAudioSessionRouteChangeNotification, SGPlayerPlaybackLocationDidChangeNotification,
                              UIApplicationWillEnterForegroundNotification, @"MPAVRoutingControllerActiveSystemRouteDidChangeNotification"])
         [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
-            dispatch_async(dispatch_get_main_queue(), ^{ requestRoute(); });
+            BOOL foreground = [note.name isEqual:UIApplicationWillEnterForegroundNotification];
+            if (foreground) atomic_store(&sg_backgrounded, NO);
+            else SGRAppleProductsInvalidate();
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!foreground || sg_routeOwner.window || sg_sheet) requestRoute(YES);
+            });
         }];
     SGRequireClasses(@[@"_TtC20NowPlaying_ModesImpl18FooterElementsUnit", @"SPTEncoreIconView"]);
 }

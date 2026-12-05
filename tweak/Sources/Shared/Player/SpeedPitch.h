@@ -57,8 +57,8 @@ BOOL SGPlayerPitchAvailable(void);
 // unit plays, in the output's own format, so a Connect device is left as it was, and it
 // does nothing when Spotify's output was never reached (AudioOutputUnitStart not rebound). Not stored.
 void SGPlayerSetGain(float gain);
-// The same, but the next buffer starts at it with no slew: only for a moment the output is silent anyway.
-void SGPlayerSetGainNow(float gain);
+// Any thread. Silence final buffers on every output without interrupting their gain envelopes.
+void SGPlayerSetHoldMuted(BOOL muted);
 // Main thread. The render callback applies this deadline to the selected output only.
 uint64_t SGPlayerArmDJMute(NSTimeInterval seconds);
 void SGPlayerEndDJMute(uint64_t token);

@@ -5,6 +5,7 @@
 #import "SpeedPitch.h"
 #import "Shared/AlbumQueue/AlbumQueueNotice.h"
 #import <objc/message.h>
+#import <os/lock.h>
 #import <stdatomic.h>
 
 // Listening history is not part of an exported diagnostic.
@@ -32,6 +33,10 @@ static NSMutableOrderedSet *sPicked;
 @property NSHashTable *delivered;
 @end
 @implementation SGDJRenderReceipt
+- (void)dealloc {
+    // Emptying a weak NSHashTable autoreleases its live entries; don't carry them into the next redraw.
+    @autoreleasepool { [_delivered removeAllObjects]; }
+}
 @end
 @interface SGDJPassage : NSObject
 @property(nonatomic,weak) id player, current;
@@ -61,23 +66,29 @@ static NSMutableOrderedSet *sPicked;
 @implementation SGDJGesture
 @end
 static char kRenderReceipt, kPassage, kLift, kSwipe, kReload;
-static _Atomic uint64_t sIngress;
+static _Atomic uint64_t sRegistrationSequence;
 static NSUInteger sProjectionVersion;
 static SGDJSourceReceipt *sSource;
-static NSMapTable *sEndpoints;
-static __weak id sEndpointPlayer;
 typedef void (^SGDJEndpoint)(id reader,id player,id queue);
+@interface SGDJRegistration : NSObject
+@property(nonatomic,weak) id reader, player;
+@property(copy) SGDJEndpoint endpoint;
+@property uint64_t sequence;
+@property BOOL ready;
+@end
+@implementation SGDJRegistration
+@end
+static NSMapTable<id,SGDJRegistration *> *sEndpoints;
 @protocol SGQueueReader <NSObject>
 - (void)player:(id)p queueDidChange:(id)q;
 @end
 static BOOL matchesReportRevision(id physical) {
-    SPTPlayerState *state = SGPlayerState();
-    id revision = [state respondsToSelector:NSSelectorFromString(@"queueRevision")] ? [state valueForKey:@"queueRevision"] : nil;
+    id revision = reportRevision(SGPlayerState());
     return !revision || [revision isEqual:revisionOf(physical)];
 }
 static BOOL validSource(SGDJSourceReceipt *s) {
     return s && s == sSource && s.domain && s.domain == SGPlayerPublishedSourceEpoch() &&
-        s.ingress == atomic_load(&sIngress) && s.session == sQueueSessionGeneration &&
+        s.ingress == atomic_load(&physicalIngress(s.player)->sequence) && s.session == sQueueSessionGeneration &&
         matchesReportRevision(s.physical) &&
         s.player == SGPublishedPlayer() && sameTrack(s.current,SGPlayerState().track) && s.dj == sDJActive;
 }
@@ -89,12 +100,19 @@ static BOOL validRender(SGDJRenderReceipt *r) {
 }
 static void clearOwnedSelection(void);
 static void invalidateProjection(void) { ++sProjectionVersion; clearOwnedSelection(); }
+static void installQueueCopy(id queue);
+static void tagRender(id envelope,SGDJRenderReceipt *r) {
+    if (!envelope) return;
+    objc_setAssociatedObject(envelope,&kRenderReceipt,r,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    id track = [envelope valueForKey:@"track"];
+    if (track) objc_setAssociatedObject(track,&kRenderReceipt,r,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 static id envelopeFor(id physical,SPTPlayerTrack *track,NSArray *rows,SGDJRenderReceipt *r) {
+    installQueueCopy(physical);
     id envelope = [physical copy]; SPTPlayerTrack *current = [track copy];
-    objc_setAssociatedObject(current,&kRenderReceipt,r,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [envelope setValue:current forKey:@"track"];
     if (rows) [envelope setValue:[rows copy] forKey:@"nextTracks"];
-    objc_setAssociatedObject(envelope,&kRenderReceipt,r,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    tagRender(envelope,r);
     return envelope;
 }
 static id render(SGDJSourceReceipt *source) {
@@ -117,47 +135,97 @@ static SGDJRenderReceipt *envelopeReceipt(id envelope) {
 static void forwardEnvelope(id reader,id player,id envelope,SGDJEndpoint endpoint) {
     SGDJRenderReceipt *r = envelopeReceipt(envelope);
     if (r && !NSThread.isMainThread) {
-        dispatch_async(dispatch_get_main_queue(),^{ forwardEnvelope(reader,player,envelope,endpoint); }); return;
+        __weak id weakReader = reader;
+        dispatch_async(dispatch_get_main_queue(),^{
+            id live = weakReader;
+            if (live) forwardEnvelope(live,player,envelope,endpoint);
+        }); return;
     }
-    if (r && !validRender(r)) return;
-    if (r) @synchronized (r) {
+    if (r && (player != r.source.player || !validRender(r))) return;
+    if (r) @synchronized (SGDJRegistration.class) {
+        SGDJRegistration *binding = [sEndpoints objectForKey:reader];
+        if (binding && (!binding.ready || binding.player != player)) return;
         if ([r.delivered containsObject:reader]) return;
         [r.delivered addObject:reader];
     }
     endpoint(reader,player,envelope);
 }
 static void deliverPhysical(id reader,id player,id queue,SGDJEndpoint original,NSUInteger session);
+static void deliverDJ(id reader,id player,id queue,SGDJEndpoint original,NSUInteger session,uint64_t seq);
+static SGDJEndpoint endpointFor(id reader,id player) {
+    @synchronized (SGDJRegistration.class) {
+        SGDJRegistration *binding = [sEndpoints objectForKey:reader];
+        if (!binding.ready || binding.player != player) return nil;
+        return binding.endpoint;
+    }
+}
+static id firstReader(id player,SGDJEndpoint __strong *endpoint) {
+    @autoreleasepool {
+        @synchronized (SGDJRegistration.class) {
+            for (SGDJRegistration *binding in sEndpoints.objectEnumerator) {
+                if (!binding.ready || binding.player != player) continue;
+                id reader = binding.reader;
+                if (reader) {
+                    if (endpoint) *endpoint = binding.endpoint;
+                    return reader;
+                }
+            }
+        }
+    }
+    return nil;
+}
+static BOOL needsQueueRecovery(void) {
+    return sDJActive && sSetDeterminate && !validSource(sSource) && firstReader(sessionPlayer,NULL);
+}
+static void fanOut(id player,id envelope) {
+    NSArray *targets;
+    @autoreleasepool {
+        @synchronized (SGDJRegistration.class) { targets = sEndpoints.objectEnumerator.allObjects; }
+    }
+    for (SGDJRegistration *binding in targets) @autoreleasepool {
+        if (!validRender(envelopeReceipt(envelope))) break;
+        id reader = binding.reader;
+        if (!reader) continue;
+        SGDJEndpoint endpoint = endpointFor(reader,player);
+        if (endpoint) forwardEnvelope(reader,player,envelope,endpoint);
+    }
+}
 static void redrawSources(void) {
     SGDJSourceReceipt *source = sSource;
     id envelope = render(source);
     if (!envelope) {
         id<SGDJPhysicalPlayer> player = sessionPlayer;
-        uint64_t domain = SGPlayerPublishedSourceEpoch(), seq = atomic_load(&sIngress);
+        uint64_t domain = SGPlayerPublishedSourceEpoch();
         NSUInteger session = sQueueSessionGeneration, version = sProjectionVersion;
-        id reader = sEndpoints.keyEnumerator.nextObject;
-        if (!reader || !domain || !sDJActive || !sSetDeterminate || player != sEndpointPlayer ||
+        if (!domain || !needsQueueRecovery() ||
             (id)player != SGPublishedPlayer() || ![player respondsToSelector:@selector(fetchQueue:on:)]) return;
+        SGDJPhysicalIngress *clock = physicalIngress(player);
+        uint64_t seq = atomic_load(&clock->sequence);
         [player fetchQueue:^(id queue){
             if (domain != SGPlayerPublishedSourceEpoch() || player != sessionPlayer || session != sQueueSessionGeneration ||
-                version != sProjectionVersion || seq != atomic_load(&sIngress) || envelopeReceipt(queue) ||
+                version != sProjectionVersion || envelopeReceipt(queue) ||
                 !sameTrack([queue valueForKey:@"track"],SGPlayerState().track) || !matchesReportRevision(queue)) return;
-            SGDJEndpoint endpoint = [sEndpoints objectForKey:reader];
-            if (endpoint) deliverPhysical(reader,player,queue,endpoint,session);
+            uint64_t expected = seq;
+            if (!atomic_compare_exchange_strong(&clock->sequence,&expected,seq+1)) return;
+            observeRetirements(player,queue);
+            SGDJEndpoint endpoint;
+            id reader = firstReader(player,&endpoint);
+            if (reader) deliverDJ(reader,player,queue,endpoint,session,seq+1);
         } on:dispatch_get_main_queue()];
         return;
     }
-    uint64_t serial = SGPlayerPublicationSerial();
-    for (id reader in sEndpoints.keyEnumerator.allObjects) {
-        if (serial != SGPlayerPublicationSerial() || !validRender(objc_getAssociatedObject(envelope,&kRenderReceipt))) return;
-        SGDJEndpoint endpoint = [sEndpoints objectForKey:reader];
-        if (endpoint) forwardEnvelope(reader,source.player,envelope,endpoint);
-    }
+    fanOut(source.player,envelope);
 }
-static void registerEndpoint(id reader,id player,SGDJEndpoint original) {
-    if (sEndpointPlayer != player) sEndpoints = nil;
-    sEndpointPlayer = player;
-    if (!sEndpoints) sEndpoints = [NSMapTable weakToStrongObjectsMapTable];
-    [sEndpoints setObject:[original copy] forKey:reader];
+static SGDJRegistration *registerEndpoint(id reader,id player,SGDJEndpoint original,uint64_t sequence) {
+    @synchronized (SGDJRegistration.class) {
+        if ([sEndpoints objectForKey:reader].sequence >= sequence) return nil;
+        if (!sEndpoints) sEndpoints = [NSMapTable weakToStrongObjectsMapTable];
+        SGDJRegistration *binding = [SGDJRegistration new];
+        binding.reader = reader; binding.player = player; binding.endpoint = original; binding.sequence = sequence;
+        binding.ready = NSThread.isMainThread;
+        [sEndpoints setObject:binding forKey:reader];
+        return binding;
+    }
 }
 static SGDJPassage *passageOf(id queue) {
     SGDJPassage *pass = objc_getAssociatedObject(queue,&kPassage);
@@ -171,7 +239,7 @@ static void bindPassage(id queue,id player,NSUInteger session) {
     pass.revision = revisionOf(queue); pass.rows = physicalTracks(queue); pass.session = session;
     objc_setAssociatedObject(queue,&kPassage,pass,OBJC_ASSOCIATION_RETAIN);
 }
-static void passQueue(id reader,id player,id queue,SGDJEndpoint original,NSUInteger session) {
+static void installQueueCopy(id queue) {
     static char installed;
     Class cls = object_getClass(queue);
     if (!objc_getAssociatedObject(cls,&installed)) @synchronized (cls) {
@@ -181,9 +249,10 @@ static void passQueue(id reader,id player,id queue,SGDJEndpoint original,NSUInte
             if (method) {
                 typedef id (*QueueCopy)(id,SEL,NSZone *) __attribute__((ns_returns_retained));
                 QueueCopy prior = (QueueCopy)method_getImplementation(method);
-                // Carry the passage through queue copies, never through a shared playing track.
                 IMP imp = imp_implementationWithBlock(^id(id queue,NSZone *zone) __attribute__((ns_returns_retained)) {
                     id result = prior(queue,copy,zone);
+                    SGDJRenderReceipt *r = envelopeReceipt(queue);
+                    if (r) tagRender(result,r);
                     SGDJPassage *pass = passageOf(queue);
                     if (pass && result != queue) bindPassage(result,pass.player,pass.session);
                     return result;
@@ -193,6 +262,9 @@ static void passQueue(id reader,id player,id queue,SGDJEndpoint original,NSUInte
             objc_setAssociatedObject(cls,&installed,@YES,OBJC_ASSOCIATION_RETAIN);
         }
     }
+}
+static void passQueue(id reader,id player,id queue,SGDJEndpoint original,NSUInteger session) {
+    installQueueCopy(queue);
     bindPassage(queue,player,session);
     original(reader,player,queue);
 }
@@ -207,50 +279,65 @@ static void deliverQueue(id reader,id player,id queue,SGDJEndpoint original) {
 }
 static void deliverDJ(id reader,id player,id queue,SGDJEndpoint original,NSUInteger session,uint64_t seq) {
     if (!sDJActive || session != sQueueSessionGeneration) return;
-    BOOL superseded = seq != atomic_load(&sIngress);
-    if (player == sessionPlayer && (!superseded || player != sEndpointPlayer || ![sEndpoints objectForKey:reader]))
-        registerEndpoint(reader,player,original);
-    if (superseded) {
-        if (sSource.player == player && sSource.envelope) forwardEnvelope(reader,player,sSource.envelope,original);
+    if (!player || player != sessionPlayer) {
+        if (original) passQueue(reader,player,queue,original,session);
+        return;
+    }
+    if (seq != atomic_load(&physicalIngress(player)->sequence)) {
+        if (original && sSource.player == player && sSource.envelope) forwardEnvelope(reader,player,sSource.envelope,original);
         return;
     }
     SPTPlayerTrack *current = [queue valueForKey:@"track"];
     if (!SGPlayerPublishedSourceEpoch() || !player || player != SGPublishedPlayer() || !current.UID.length ||
         !sameTrack(current,SGPlayerState().track) || !matchesReportRevision(queue)) {
-        if (seq == atomic_load(&sIngress)) sSource = nil;
-        passQueue(reader,player,queue,original,session); return;
+        sSource = nil;
+        if (original) passQueue(reader,player,queue,original,session);
+        return;
     }
     SGDJSourceReceipt *s = [SGDJSourceReceipt new]; s.ingress = seq; s.session = sQueueSessionGeneration;
     s.player = player; s.domain = SGPlayerPublishedSourceEpoch(); s.current = [current copy]; s.physical = [queue copy]; s.dj = sDJActive;
     sSource = s;
     id envelope = render(s);
     if (!envelope) return;
-    uint64_t serial = SGPlayerPublicationSerial();
-    forwardEnvelope(reader,player,envelope,original);
-    for (id other in sEndpoints.keyEnumerator.allObjects) {
-        if (serial != SGPlayerPublicationSerial() || !validRender(objc_getAssociatedObject(envelope,&kRenderReceipt))) break;
-        SGDJEndpoint endpoint = [sEndpoints objectForKey:other];
-        if (other != reader && endpoint) forwardEnvelope(other,player,envelope,endpoint);
-    }
+    if (original) forwardEnvelope(reader,player,envelope,original);
+    fanOut(player,envelope);
 }
 static void deliverPhysical(id reader,id player,id queue,SGDJEndpoint original,NSUInteger session) {
     SGDJPhysicalIngress *clock = physicalIngress(player);
-    if (clock) atomic_fetch_add(&clock->sequence,1);
-    uint64_t seq = ++sIngress;
-    BOOL dj = sDJActive;
+    uint64_t sequence = ++sRegistrationSequence;
+    uint64_t seq = clock ? ++clock->sequence : 0;
+    BOOL dj = sDJActive && player && player == sessionPlayer;
+    SGDJRegistration *binding = registerEndpoint(reader,player,original,sequence);
     if (!NSThread.isMainThread) {
         id incoming = [queue copy];
+        if (!dj) passQueue(reader,player,queue,original,session);
         dispatch_async(dispatch_get_main_queue(),^{
             observeRetirements(player,incoming);
-            if (dj) deliverDJ(reader,player,incoming,original,session,seq);
+            id live = binding.reader;
+            BOOL activate = !dj && sDJActive && player == sessionPlayer;
+            BOOL first;
+            @synchronized (SGDJRegistration.class) {
+                if (!live || [sEndpoints objectForKey:live] != binding) return;
+                first = activate && !firstReader(player,NULL);
+                binding.ready = YES;
+            }
+            SGDJEndpoint endpoint = endpointFor(live,player);
+            if (!endpoint) return;
+            if (dj) deliverDJ(live,player,incoming,endpoint,session,seq);
+            else if (activate && sSetDeterminate) {
+                id env = sSource.envelope;
+                if (!validRender(envelopeReceipt(env))) env = render(sSource);
+                if (env) forwardEnvelope(live,player,env,endpoint);
+                else if (first && needsQueueRecovery()) redrawSources();
+            }
         });
-        if (!dj) passQueue(reader,player,queue,original,session);
         return;
     }
     observeRetirements(player,queue);
-    if (dj) deliverDJ(reader,player,queue,original,session,seq);
+    if (dj) deliverDJ(reader,player,queue,endpointFor(reader,player),session,seq);
     else {
-        sSource = nil; sEndpoints = nil; passQueue(reader,player,queue,original,session);
+        if (!sDJActive) sSource = nil;
+        passQueue(reader,player,queue,original,session);
     }
 }
 %hook _TtC14Queue_ViewImpl22PlayerStateEventSource
@@ -355,8 +442,9 @@ static void movePrefix(SGDJGesture *g) {
             [player fetchQueue:^(id current){
                 if (!sameOwner(g) || seq != atomic_load(&clock->sequence) || !revisionOf(current) ||
                     !sameTrack([current valueForKey:@"track"],SGPlayerState().track)) return;
-                id reader = sEndpoints.keyEnumerator.nextObject;
-                if (reader) deliverQueue(reader,player,current,[sEndpoints objectForKey:reader]);
+                SGDJEndpoint endpoint;
+                id reader = firstReader(player,&endpoint);
+                if (reader) deliverQueue(reader,player,current,endpoint);
             } on:dispatch_get_main_queue()];
         });
     } on:dispatch_get_main_queue()];
@@ -526,7 +614,7 @@ void SGDJQueueNextSetTapped(void) {
 }
 
 %hook ESPContextPlayerClientImpl
-- (void)getState:(id)request onResponse:(id)response {
+- (id)getState:(id)request onResponse:(id)response {
     NSString *context = [request respondsToSelector:@selector(contextURI)] ? SGURIString([request valueForKey:@"contextURI"]) : nil;
     if ((!context.length || [context isEqual:SGDJContextURI]) && [request isKindOfClass:NSClassFromString(@"ESPGetStateRequest")]) {
         for (NSString *cap in @[@"nextTracksCap",@"prevTracksCap"]) {
@@ -538,12 +626,14 @@ void SGDJQueueNextSetTapped(void) {
             [value setValue:@(kFutureCap) forKey:@"value"]; [request setValue:value forKey:cap];
         }
     }
-    %orig;
+    return %orig;
 }
 %end
 %hook SPTEsperantoPlayer
 - (id)skipToNextTrackWithOptions:(id)options track:(SPTPlayerTrack *)track loggingParams:(id)params {
-    if (!NSThread.isMainThread || self != sessionPlayer || sAdvancing || !sDJActive || !sSetDeterminate ||
+    takePreviousTarget(self);
+    if (!NSThread.isMainThread || self != sessionPlayer) return %orig;
+    if (sAdvancing || !sDJActive || !sSetDeterminate ||
         sPickingSegment || track || prefixHasPriority()) return %orig;
     SPTPlayerTrack *want = wantedNext() ?: coreNextUnplayed(SGPlayerState());
     if (want && !sameTrack(want,SGPlayerState().future.firstObject)) {
@@ -563,7 +653,7 @@ void SGDJQueueNextSetTapped(void) {
             NSUInteger at = playedIndex(state.track.UID);
             if (at != NSNotFound && at) track = sPlayed[at-1];
         }
-        sPreviousTarget = track ?: state.reverse.firstObject;
+        setPreviousTarget(self,track ?: state.reverse.lastObject);
         abandonIntent(NO);
     }
     return %orig(options,track,params);

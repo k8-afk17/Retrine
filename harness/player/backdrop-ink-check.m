@@ -12,7 +12,7 @@
 #import "Redesigned/Kit/SGRFluid.h"
 #import "../harness-fail.h"
 
-static int checked, failed;
+static int checked;
 static BOOL contrast;
 static UIColor *artColor;
 
@@ -41,8 +41,8 @@ BOOL UIAccessibilityDarkerSystemColorsEnabled(void) { return contrast; }
 
 static void check(BOOL ok, NSString *what) {
     checked++;
-    if (!ok) failed++;
-    printf("%s %s\n", ok ? "PASS" : "FAIL", what.UTF8String);
+    if (!ok) HARNESS_FAIL(@"%@", what);
+    printf("PASS %s\n", what.UTF8String);
     fflush(stdout);
 }
 
@@ -178,11 +178,22 @@ static void runSolve(void) {
 @interface InkSource : UIView
 @property (nonatomic) NSUInteger snapshots;
 @property (nonatomic) CFTimeInterval lastSnapshot;
+@property (nonatomic, copy) UIColor *(^frameColor)(BOOL updates);
+@property (nonatomic) BOOL waitingForDraw;
+@property (nonatomic) BOOL lastUpdates;
 @end
 @implementation InkSource
 - (BOOL)drawViewHierarchyInRect:(CGRect)rect afterScreenUpdates:(BOOL)updates {
     self.snapshots++;
     self.lastSnapshot = CACurrentMediaTime();
+    if (self.frameColor) {
+        self.lastUpdates = updates;
+        UIColor *color = self.frameColor(updates);
+        [color setFill];
+        UIRectFill(rect);
+        if (self.waitingForDraw) CFRunLoopStop(CFRunLoopGetMain());
+        return color != nil;
+    }
     return [super drawViewHierarchyInRect:rect afterScreenUpdates:updates];
 }
 @end
@@ -211,9 +222,9 @@ static void waitNextReport(int afterCount, void (^block)(void)) {
 
 static void finish(void) {
     SGRBackdropInkSetSource(nil, NO);
-    printf("backdrop ink checks: %d of %d right -- %s\n", checked - failed, checked, failed ? "FAIL" : "PASS");
+    printf("backdrop ink checks: %d of %d right -- PASS\n", checked, checked);
     fflush(stdout);
-    exit(failed ? 1 : 0);
+    exit(0);
 }
 
 static void pausedColors(void) {
@@ -247,6 +258,117 @@ static void pausedColors(void) {
             });
         });
     });
+}
+
+static void nextDraw(InkSource *source, BOOL expected, NSString *what) {
+    NSUInteger before = source.snapshots;
+    source.waitingForDraw = YES;
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, expected ? 2 : 0.4, false);
+    source.waitingForDraw = NO;
+    check(source.snapshots == before + (expected ? 1 : 0), what);
+}
+
+static void checkGray(UIView *view, NSUInteger byte, NSString *what) {
+    CGFloat rgb[3];
+    BOOL read = SGRBackdropColorBehind(view, rgb);
+    CGFloat gray = byte / 255.0;
+    check(read && fabs(rgb[0] - gray) < 0.01 && fabs(rgb[1] - gray) < 0.01 && fabs(rgb[2] - gray) < 0.01,
+          [NSString stringWithFormat:@"%@: expected %lu, read %@", what, (unsigned long)byte, read ? triple(rgb) : @"none"]);
+}
+
+static void scriptedFrames(UIWindow *window) {
+    sg_source = [[InkSource alloc] initWithFrame:window.bounds];
+    UIView *page = window.rootViewController.view;
+    [page addSubview:sg_source];
+    __block int reports = 0;
+    SGRBackdropInkObserve(sg_source, ^{ reports++; });
+    __block UIColor *pending = UIColor.blackColor;
+    __block NSUInteger incomplete = 0;
+    sg_source.frameColor = ^UIColor *(BOOL updates) {
+        if (incomplete) { incomplete--; return nil; }
+        return updates ? pending : UIColor.blackColor;
+    };
+
+    SGRBackdropInkSetSource(sg_source, YES);
+    nextDraw(sg_source, YES, @"moving source draws a committed frame");
+    checkGray(sg_source, 0, @"committed black");
+    check(!sg_source.lastUpdates, @"moving capture does not wait for presentation");
+    int before = reports;
+    SGRBackdropInkSetSource(sg_source, NO);
+    pending = [UIColor colorWithWhite:184 / 255.0 alpha:1];
+    SGRBackdropInkFollow(0);
+    nextDraw(sg_source, YES, @"static handoff draws");
+    checkGray(sg_source, 184, @"static handoff must publish pending gray, not stale black");
+    check(reports == before + 1, @"pending gray notified the observer");
+    nextDraw(sg_source, NO, @"settled handoff takes no more snapshots");
+
+    before = reports;
+    incomplete = 1;
+    pending = [UIColor colorWithWhite:96 / 255.0 alpha:1];
+    SGRBackdropInkFollow(0);
+    nextDraw(sg_source, YES, @"incomplete static capture attempted");
+    checkGray(sg_source, 184, @"incomplete capture preserves previous ink");
+    check(reports == before, @"incomplete capture does not notify");
+    nextDraw(sg_source, YES, @"static capture retried");
+    checkGray(sg_source, 96, @"retry recovered pending gray");
+    check(reports == before + 1, @"recovered ink notified the observer");
+    nextDraw(sg_source, NO, @"successful retry stops sampling");
+
+    before = reports;
+    incomplete = NSUIntegerMax;
+    SGRBackdropInkFollow(0);
+    nextDraw(sg_source, YES, @"persistent failure attempted");
+    nextDraw(sg_source, YES, @"persistent failure retried once");
+    nextDraw(sg_source, NO, @"persistent failure stops after the retry");
+    check(reports == before, @"persistent failure never publishes partial pixels");
+
+    // Freeze the producer's local animation clock, not the sampler's main-run-loop clock.
+    incomplete = 0;
+    pending = [UIColor colorWithWhite:128 / 255.0 alpha:1];
+    SGRArtworkField *field = [[SGRArtworkField alloc] initWithFrame:page.bounds];
+    field.layer.speed = 0;
+    [page addSubview:field];
+    [field layoutIfNeeded];
+    __block BOOL atDestination = NO, completed = NO;
+    field.backdropChanged = ^(NSTimeInterval duration) {
+        if (duration == 0) {
+            check(atDestination, @"producer does not report completion while its fade is held");
+            completed = YES;
+        }
+        SGRBackdropInkFollow(duration);
+    };
+    field.overrideColor = UIColor.whiteColor;
+    do { nextDraw(sg_source, YES, @"finite color fade samples the field"); } while (!sg_source.lastUpdates);
+    checkGray(sg_source, 128, @"duration-only terminal sample is intermediate");
+    atDestination = YES;
+    pending = UIColor.whiteColor;
+    field.layer.beginTime = [field.layer.superlayer convertTime:CACurrentMediaTime() fromLayer:nil] - SGRCrossfade;
+    field.layer.speed = 1;
+    nextDraw(sg_source, YES, @"producer completion requests a final capture");
+    check(completed, @"destination draw followed the real producer completion");
+    checkGray(sg_source, 255, @"completion publishes the destination");
+    nextDraw(sg_source, NO, @"completed producer stops sampling");
+    field.backdropChanged = nil;
+    [field removeFromSuperview];
+
+    InkSource *replacement = [[InkSource alloc] initWithFrame:page.bounds];
+    [page addSubview:replacement];
+    replacement.frameColor = ^UIColor *(BOOL updates) { return UIColor.blackColor; };
+    before = reports;
+    sg_source.frameColor = ^UIColor *(BOOL updates) {
+        if (updates) SGRBackdropInkSetSource(replacement, NO);
+        return UIColor.redColor;
+    };
+    SGRBackdropInkFollow(0);
+    nextDraw(sg_source, YES, @"old source replaced inside its settled draw");
+    check(reports == before, @"old source did not publish after replacement");
+    nextDraw(replacement, YES, @"replacement retained its coalesced capture");
+    checkGray(replacement, 0, @"only the replacement's black frame was published");
+    check(reports == before + 1, @"one report for the replacement");
+    nextDraw(replacement, NO, @"no duplicate replacement snapshot");
+    SGRBackdropInkSetSource(nil, NO);
+    [replacement removeFromSuperview];
+    [sg_source removeFromSuperview];
 }
 
 static void runField(UIWindow *window) {
@@ -395,10 +517,16 @@ static void runField(UIWindow *window) {
     self.window.rootViewController = [UIViewController new];
     [self.window makeKeyAndVisible];
     runSolve();
-    // Readings start once the app is active and the source draws.
-    after(0.5, ^{ runField(self.window); });
     after(30, ^{ HARNESS_FAIL(@"backdrop ink checks did not finish"); });
     return YES;
+}
+
+- (void)applicationDidBecomeActive:(UIApplication *)application {
+    if (sg_source) return;
+    [NSTimer scheduledTimerWithTimeInterval:0 repeats:NO block:^(NSTimer *timer) {
+        scriptedFrames(self.window);
+        runField(self.window);
+    }];
 }
 @end
 

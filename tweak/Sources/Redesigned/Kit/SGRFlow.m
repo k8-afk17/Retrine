@@ -186,9 +186,14 @@ static NSArray *discColors(UIColor *color) {
 #pragma mark - colors
 
 - (void)setColors:(NSArray<UIColor *> *)colors animated:(BOOL)animated {
+    [self setColors:colors animated:animated completion:nil];
+}
+
+- (void)setColors:(NSArray<UIColor *> *)colors animated:(BOOL)animated completion:(void (^)(void))completion {
     if (colors.count < kDiscs) return;
     _baseColor = shaded(colors[4], kBaseShade);
     [CATransaction begin];
+    if (animated && completion) [CATransaction setCompletionBlock:completion];
     [CATransaction setDisableActions:YES];
     [self recolor:_base key:@"backgroundColor" to:(__bridge id)_baseColor.CGColor animated:animated];
     for (int i = 0; i < kDiscs; i++) [self recolor:_discs[i] key:@"colors" to:discColors(colors[i]) animated:animated];

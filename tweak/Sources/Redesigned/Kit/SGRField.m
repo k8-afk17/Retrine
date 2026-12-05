@@ -312,12 +312,16 @@ UIColor *SGRFieldShownColor(UIColor *color) {
     return _flow.moving || _fluidLayer.artworkMoving;
 }
 
+- (BOOL)isFieldOnscreen {
+    return self.window && !self.hidden && !_offscreen;
+}
+
 - (void)updateMotion {
     if (!_flow && !_fluidLayer) return;
     BOOL wasMoving = self.artworkMoving;
     // Keep the last frame for the switcher snapshot.
     BOOL front = SGRArtworkAppIsActive();
-    BOOL visible = self.window && !self.hidden && !_offscreen;
+    BOOL visible = self.isFieldOnscreen;
     BOOL covered = self.covered;
     _fluidLayer.hidden = !_fluid || covered || !visible;
     BOOL may = visible && front && !SGRPlayerIsTransitioning() && !SGRReduceMotion()
@@ -338,6 +342,16 @@ UIColor *SGRFieldShownColor(UIColor *color) {
     [self updateMotion];
 }
 
+- (void (^)(void))backdropCompletion {
+    if (!_backdropChanged) return nil;
+    __weak SGRArtworkField *weakSelf = self;
+    return ^{
+        SGRArtworkField *field = weakSelf;
+        if (field.isFieldOnscreen && field.alpha > 0.01 && !field.covered && SGRArtworkAppIsActive() &&
+            field->_backdropChanged) field->_backdropChanged(0);
+    };
+}
+
 - (void)applyColor:(UIColor *)color animated:(BOOL)animated {
     if (!color || CGColorEqualToColor(color.CGColor, _color.CGColor)) return;
     CALayer *shown = _solid.presentationLayer ?: _solid;
@@ -346,8 +360,8 @@ UIColor *SGRFieldShownColor(UIColor *color) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _shownColor = paint(_solid, color);
-    [CATransaction commit];
     if (animated && from) {
+        [CATransaction setCompletionBlock:[self backdropCompletion]];
         CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"backgroundColor"];
         fade.fromValue = from;
         fade.toValue = (__bridge id)_shownColor.CGColor;
@@ -355,6 +369,7 @@ UIColor *SGRFieldShownColor(UIColor *color) {
         fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
         [_solid addAnimation:fade forKey:@"backgroundColor"];
     }
+    [CATransaction commit];
     [NSNotificationCenter.defaultCenter postNotificationName:SGRFieldColorDidChangeNotification object:self userInfo:@{@"color": color}];
     if (_backdropChanged) _backdropChanged(animated ? SGRCrossfade : 0);
 }
@@ -462,7 +477,7 @@ UIColor *SGRFieldShownColor(UIColor *color) {
     if (_veil) animated = NO;
     if (_flows && palette.flowColors) {
         BOOL blend = animated && !_flow.hidden;
-        [_flow setColors:palette.flowColors animated:blend];
+        [_flow setColors:palette.flowColors animated:blend completion:blend ? [self backdropCompletion] : nil];
         _flow.hidden = NO;
         if (_backdropChanged && !self.covered) _backdropChanged(blend ? SGRFlowRecolorDuration : 0);
         [self updateMotion];
@@ -474,6 +489,7 @@ UIColor *SGRFieldShownColor(UIColor *color) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         if (animated) {
+            [CATransaction setCompletionBlock:[self backdropCompletion]];
             CATransition *fade = [CATransition animation];
             fade.type = kCATransitionFade;
             fade.duration = SGRCrossfade;

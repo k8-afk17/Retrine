@@ -183,6 +183,7 @@ static double sg_outputGain = 1, sg_outputThreshold = INFINITY, sg_outputRelease
 // The timer publishes the process-wide fade level through SGPlayerSetGain.
 // Outputs only read it; no output can overwrite it during a start or handoff.
 static atomic_uint sg_sleepLevelBits;
+static atomic_bool sg_holdMuted;
 static _Atomic float sg_balanceTarget;      // signed fraction; NaN is instantaneous master bypass
 
 typedef struct {
@@ -849,13 +850,15 @@ static OSStatus rendered(void *refCon, AudioUnitRenderActionFlags *flags, const 
     SGPlayerOutputEffects effects = admitted ? atomic_load(&sg_outputEffects) : NULL;
     SGPlayerOutputProcessor reader = atomic_load(&sg_outputReader);
     applyOutputControl(output, flags, frames, data, musicBuffer, effects);
+    BOOL muted = atomic_load(&sg_holdMuted);
     uint64_t until = atomic_load(&sg_muteUntilNS);
     if (until && (musicBuffer || output->filledMusic)) {
-        if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < until) {
-            for (UInt32 b = 0; b < data->mNumberBuffers; ++b)
-                if (data->mBuffers[b].mData) memset(data->mBuffers[b].mData, 0, data->mBuffers[b].mDataByteSize);
-            *flags |= kAudioUnitRenderAction_OutputIsSilence;
-        } else atomic_compare_exchange_strong(&sg_muteUntilNS, &until, 0);
+        if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < until) muted = YES;
+        else atomic_compare_exchange_strong(&sg_muteUntilNS, &until, 0);
+    }
+    if (muted) {
+        silence(data);
+        *flags |= kAudioUnitRenderAction_OutputIsSilence;
     }
     if (admitted && reader) reader(flags, frames, data);
     if (admitted) SGPlayerEndProcessing();
@@ -1746,10 +1749,8 @@ void SGPlayerSetGain(float gain) {
     storeFloat(&sg_sleepLevelBits, fmaxf(0, fminf(gain, 1)));
 }
 
-void SGPlayerSetGainNow(float gain) {
-    SGPlayerSetGain(gain);
-    Output *output = music();
-    if (output) atomic_store(&output->sleepStarting, true);
+void SGPlayerSetHoldMuted(BOOL muted) {
+    atomic_store(&sg_holdMuted, muted);
 }
 
 AudioUnit SGPlayerMusicOutput(void) {
