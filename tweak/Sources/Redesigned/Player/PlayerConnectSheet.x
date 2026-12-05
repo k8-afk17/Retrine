@@ -105,6 +105,22 @@ static void hideGlyph(SGRSheetMark *mark, CALayer *layer) {
     if (!layer.hidden) layer.hidden = YES;
 }
 
+// Spotify's layer shown again and forgotten.
+static void releaseGlyph(SGRSheetMark *mark, NSUInteger at) {
+    mark.layers[at].hidden = NO;
+    [mark.layers removeObjectAtIndex:at];
+    [mark.contents removeObjectAtIndex:at];
+}
+
+// Everything given back to Spotify: its glyphs shown, the product's taken off. The sheet as Spotify left it, for a sheet
+// shown again with nothing to draw over it.
+static void releaseSheet(SGRSheetMark *mark) {
+    for (NSInteger i = mark.layers.count - 1; i >= 0; i--) releaseGlyph(mark, i);
+    [mark.glyph removeFromSuperview];
+    mark.symbol = nil;
+    mark.lost = 0;
+}
+
 static void showOverlay(SGRSheetMark *mark, UIView *root, NSString *symbol, CALayer *drawn) {
     UIImageView *glyph = mark.glyph;
     if (!glyph) {
@@ -143,6 +159,9 @@ static void markSheet(UIViewController *picker) {
 
     if (symbol && glyphs.count) {
         mark.lost = 0;
+        // A layer no longer on the card playing (SwiftUI gave it to another card) draws for that card again.
+        for (NSInteger i = mark.layers.count - 1; i >= 0; i--)
+            if (![glyphs containsObject:mark.layers[i]]) releaseGlyph(mark, i);
         for (CALayer *layer in glyphs) hideGlyph(mark, layer);
         showOverlay(mark, root, symbol, glyphs.firstObject);
         return;
@@ -168,9 +187,7 @@ static void markSheet(UIViewController *picker) {
             fading = MAX(fading, (layer.presentationLayer ?: layer).opacity);
             continue;
         }
-        layer.hidden = NO;
-        [mark.layers removeObjectAtIndex:i];
-        [mark.contents removeObjectAtIndex:i];
+        releaseGlyph(mark, i);
     }
     mark.glyph.alpha = fading;
     mark.glyph.hidden = fading <= 0;
@@ -210,6 +227,7 @@ static void watchSheet(UIViewController *picker, BOOL on) {
 
 - (void)viewDidDisappear:(BOOL)animated {
     watchSheet((UIViewController *)self, NO);
+    releaseSheet(sheetMark((UIViewController *)self));
     %orig;
 }
 

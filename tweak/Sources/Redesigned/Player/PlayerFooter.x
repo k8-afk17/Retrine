@@ -848,7 +848,7 @@ static NSString *bluetoothSymbol(Class controller, AVAudioSessionPortDescription
     NSString *port = device.portType;
     if (![port isEqual:AVAudioSessionPortBluetoothA2DP] && ![port isEqual:AVAudioSessionPortBluetoothLE] &&
         ![port isEqual:AVAudioSessionPortBluetoothHFP]) return nil;
-    NSUInteger product = SGRAppleProductNamed(device.portName);
+    NSUInteger product = SGRAppleProductOf(device.portName, device.UID);
     if (!product) return nil;
     // The table's answer is the product's own glyph, even one named by an identifier rather than a word.
     NSString *name = sendTo(controller, @"_symbolNameForProductIdentifier:", [NSString stringWithFormat:@"76,%lu", (unsigned long)product]);
@@ -896,7 +896,8 @@ NSString *SGRPlayerLocalProductSymbol(void) {
     NSString *port = device.portType;
     // An output that changed since the player last looked (AirPods back from their case) is looked up here at once:
     // Spotify's sheet draws it before the route change reaches the player.
-    NSString *symbol = [sg_portID isEqual:device.UID ?: port] ? sg_portSymbol : quickSymbol(device);
+    // Nothing kept yet for it either (Music app icons switched on with the player closed): looked up here too.
+    NSString *symbol = [sg_portID isEqual:device.UID ?: port] && sg_portSymbol ? sg_portSymbol : quickSymbol(device);
     if (!symbol || [symbol isEqual:portSymbol(port)] || [symbol isEqual:kConnectSymbol] || [symbol isEqual:@"person.2.fill"]) return nil;
     return symbol;
 }
@@ -921,6 +922,8 @@ static void requestRoute(void) {
     void (^reply)(id) = ^(id route) {
         // The completion's own queue: the system's routes and output devices may wait on the media server.
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            // Switched off since it was asked: no device is looked up, its Bluetooth product included.
+            if (!SGEnabled(SGRKeyPlayerMusicIcons)) return;
             NSString *name, *source = @"route kind";
             if (askFlag(route, @"isSplitRoute")) name = @"person.2.fill";
             else if (askFlag(route, @"isDeviceSpeakerRoute")) name = portSymbol(port);
@@ -1592,7 +1595,7 @@ static void placeQueueGlyph(UIView *host, UIView *spotifyQueue, CGPoint center) 
     [NSNotificationCenter.defaultCenter addObserverForName:SGRConnectEntityChanged object:nil queue:nil usingBlock:^(NSNotification *note) {
         updateRemote(); // PlayerConnectVolume delivers current-entity changes on main.
     }];
-    for (NSString *name in @[AVAudioSessionRouteChangeNotification, SGPlayerPlaybackLocationDidChangeNotification, SGRAppleProductFoundNotification,
+    for (NSString *name in @[AVAudioSessionRouteChangeNotification, SGPlayerPlaybackLocationDidChangeNotification, SGRAppleProductChangedNotification,
                              UIApplicationWillEnterForegroundNotification, @"MPAVRoutingControllerActiveSystemRouteDidChangeNotification"])
         [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
             dispatch_async(dispatch_get_main_queue(), ^{ requestRoute(); });
