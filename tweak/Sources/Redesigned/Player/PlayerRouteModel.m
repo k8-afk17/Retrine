@@ -139,8 +139,16 @@ static NSURL *cacheURL(void) {
     if (central.state == CBManagerStatePoweredOn) [self look];
 }
 
+// Each step goes on only for the accessory being read, with Music app icons still on: switched off, the read ends at
+// the next answer (done:, then readNext stops) instead of running to its end.
+- (BOOL)goesOn:(CBPeripheral *)peripheral {
+    if (peripheral == _reading && SGEnabled(SGRKeyPlayerMusicIcons)) return YES;
+    [self done:peripheral];
+    return NO;
+}
+
 - (void)centralManager:(CBCentralManager *)central didConnectPeripheral:(CBPeripheral *)peripheral {
-    [peripheral discoverServices:@[[CBUUID UUIDWithString:@"180A"]]];
+    if ([self goesOn:peripheral]) [peripheral discoverServices:@[[CBUUID UUIDWithString:@"180A"]]];
 }
 
 - (void)centralManager:(CBCentralManager *)central didFailToConnectPeripheral:(CBPeripheral *)peripheral error:(NSError *)error {
@@ -153,12 +161,14 @@ static NSURL *cacheURL(void) {
 }
 
 - (void)peripheral:(CBPeripheral *)peripheral didDiscoverServices:(NSError *)error {
+    if (![self goesOn:peripheral]) return;
     CBService *info = peripheral.services.firstObject;
     if (!info) { [self done:peripheral]; return; }
     [peripheral discoverCharacteristics:@[[CBUUID UUIDWithString:@"2A50"]] forService:info];
 }
 
 - (void)peripheral:(CBPeripheral *)peripheral didDiscoverCharacteristicsForService:(CBService *)service error:(NSError *)error {
+    if (![self goesOn:peripheral]) return;
     CBCharacteristic *pnp = service.characteristics.firstObject;
     if (pnp) [peripheral readValueForCharacteristic:pnp];
     else [self done:peripheral];

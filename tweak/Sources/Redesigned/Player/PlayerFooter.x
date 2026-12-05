@@ -903,7 +903,9 @@ NSString *SGRPlayerLocalProductSymbol(void) {
     // An output that changed since the player last looked (AirPods back from their case) is looked up here at once:
     // Spotify's sheet draws it before the route change reaches the player.
     // Nothing kept yet for it either (Music app icons switched on with the player closed): looked up here too.
-    NSString *symbol = [sg_portID isEqual:device.UID ?: port] && sg_portSymbol ? sg_portSymbol : quickSymbol(device);
+    // A generic glyph kept (its Bluetooth read failed) is looked up again, so the model tries the read again (kLookAgain).
+    NSString *kept = [sg_portID isEqual:device.UID ?: port] ? sg_portSymbol : nil;
+    NSString *symbol = kept && ![kept isEqual:portSymbol(port)] ? kept : quickSymbol(device);
     if (!symbol || [symbol isEqual:portSymbol(port)] || [symbol isEqual:kConnectSymbol] || [symbol isEqual:@"person.2.fill"]) return nil;
     return symbol;
 }

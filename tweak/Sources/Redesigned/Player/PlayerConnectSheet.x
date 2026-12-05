@@ -156,9 +156,9 @@ static void markSheet(UIViewController *picker) {
     NSString *symbol = root.window ? SGRPlayerLocalProductSymbol() : nil;
     if (symbol && !SGSymbolImage(symbol)) symbol = nil;
     NSArray<CALayer *> *glyphs = cardGlyphs(root.layer);
-    // Layers SwiftUI let go of are forgotten.
+    // Layers SwiftUI let go of are given back and forgotten: shown, so one SwiftUI attaches again is not left hidden.
     for (NSInteger i = mark.layers.count - 1; i >= 0; i--)
-        if (!mark.layers[i].superlayer) [mark.layers removeObjectAtIndex:i], [mark.contents removeObjectAtIndex:i];
+        if (!mark.layers[i].superlayer) releaseGlyph(mark, i);
 
     if (symbol && glyphs.count) {
         mark.lost = 0;
@@ -176,7 +176,16 @@ static void markSheet(UIViewController *picker) {
     // The product is gone but Spotify's glyph is still the headphones until it draws the device that took over (a new
     // layer, or new contents): until then it stays hidden under the product's glyph.
     CFTimeInterval now = CACurrentMediaTime();
-    if (!mark.lost) mark.lost = now;
+    if (!mark.lost) {
+        mark.lost = now;
+        // The run loop observer runs only when something wakes main: the end of the wait wakes it once, for the same
+        // sheet and the same loss only (not one closed since, or whose product came back).
+        __weak UIViewController *weakPicker = picker;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((kRedrawWait + 0.1) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            UIViewController *sheet = weakPicker;
+            if (sheet && sheetMark(sheet).lost == now && sheetMark(sheet).observer) markSheet(sheet);
+        });
+    }
     BOOL expired = now - mark.lost > kRedrawWait, redrawn = NO;
     for (CALayer *layer in glyphs) if ([mark.layers indexOfObjectIdenticalTo:layer] == NSNotFound) redrawn = YES;
     for (NSUInteger i = 0; i < mark.layers.count; i++) if (contentsOf(mark.layers[i]) != mark.contents[i]) redrawn = YES;
@@ -186,7 +195,8 @@ static void markSheet(UIViewController *picker) {
     float fading = 0;
     for (NSInteger i = mark.layers.count - 1; i >= 0; i--) {
         CALayer *layer = mark.layers[i];
-        if (!expired && contentsOf(layer) == mark.contents[i]) {
+        // Only a layer still on the card playing waits for its fade; one SwiftUI gave another card draws for it at once.
+        if (!expired && [glyphs containsObject:layer] && contentsOf(layer) == mark.contents[i]) {
             fading = MAX(fading, (layer.presentationLayer ?: layer).opacity);
             continue;
         }
