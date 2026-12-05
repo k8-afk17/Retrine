@@ -839,7 +839,7 @@ static NSString *mediaRemoteSymbol(Class controller, NSArray *devices) {
 }
 
 // The accessory's product as it reports it over Bluetooth LE, looked up in the system's own table of Apple's and
-// Beats' products ("76,<product>"), the one the Music app's player draws from, so every model has its glyph.
+// Beats' products ("76,<product>"), so every model has its glyph, as the Music app's player shows it.
 static NSString *bluetoothSymbol(Class controller, AVAudioSessionPortDescription *device) {
     NSString *port = device.portType;
     if (![port isEqual:AVAudioSessionPortBluetoothA2DP] && ![port isEqual:AVAudioSessionPortBluetoothLE] &&
@@ -903,12 +903,14 @@ static void requestRoute(void) {
     AVAudioSessionPortDescription *device = AVAudioSession.sharedInstance.currentRoute.outputs.firstObject;
     NSString *port = device.portType, *uid = device.UID ?: port;
     BOOL local = [port isEqual:AVAudioSessionPortBuiltInSpeaker] || [port isEqual:AVAudioSessionPortBuiltInReceiver];
+    // The device's glyph is the stand-in's, shown only with Music app icons on: off, nothing is looked up, Bluetooth included.
+    BOOL products = SGEnabled(SGRKeyPlayerMusicIcons);
     // Only what is at hand here; the system's routes and devices are asked off the main thread, below.
-    if (!sg_portSymbol || ![sg_portID isEqual:uid]) sg_portSymbol = quickSymbol(device) ?: portSymbol(port);
+    if (!sg_portSymbol || ![sg_portID isEqual:uid]) sg_portSymbol = (products ? quickSymbol(device) : nil) ?: portSymbol(port);
     sg_portID = [uid copy];
     sg_remoteSymbol = remoteSymbol();
     SGRPlayerRefreshConnect();
-    if (local) return;
+    if (local || !products) return;
     Class controller = NSClassFromString(@"MPAVRoutingController");
     SEL get = NSSelectorFromString(@"getActiveRouteWithCompletion:");
     if (![controller respondsToSelector:get]) return;
@@ -931,6 +933,11 @@ static void requestRoute(void) {
         });
     };
     ((void (*)(id, SEL, id))objc_msgSend)(controller, get, reply);
+}
+
+void SGRPlayerMusicIconsChanged(void) {
+    sg_portSymbol = nil;
+    requestRoute();
 }
 
 static void routeWindowChanged(SGRGlyphButton *button) {

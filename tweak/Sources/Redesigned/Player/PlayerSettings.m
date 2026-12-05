@@ -1312,9 +1312,9 @@ UIViewController *SGRPlayerSettingsPage(NSArray *more) {
                                                   SGL(@"settings.player.header_glass.subtitle", @"Glass circles behind the close and ⋯ buttons at the top of the AI DJ's player. The player itself has only a grabber there."),
                                                   SGRKeyPlayerHeaderGlass), @"playerHeaderGlass");
     SGModRow *musicIcons = SGWithNew(SGSwitchRow(SGL(@"settings.player.music_icons.title", @"Music app icons"),
-                                                 SGL(@"settings.player.music_icons.subtitle", @"The Music app's lyrics, AirPlay and queue icons under the controls, and the AI DJ's button as a waveform, in place of Spotify's."),
+                                                 SGL(@"settings.player.music_icons.subtitle", @"The Music app's lyrics, AirPlay and queue icons under the controls, and the AI DJ's button as a waveform, in place of Spotify's. Connected AirPods and Beats show as their own model, on the player and in the Connect sheet."),
                                                  SGRKeyPlayerMusicIcons), @"playerMusicIcons");
-    musicIcons.changed = ^(BOOL on) { SGRPlayerLookChanged(); };
+    musicIcons.changed = ^(BOOL on) { SGRPlayerLookChanged(); SGRPlayerMusicIconsChanged(); };
     SGModRow *litDevice = SGSwitchRow(SGL(@"settings.player.lit_device.title", @"Color the device button"),
         SGL(@"settings.player.lit_device.subtitle", @"Use the accent color for the active device in Music app icons."), SGRKeyPlayerLitDevice);
     litDevice.changed = ^(BOOL on) { SGRPlayerRefreshConnect(); };

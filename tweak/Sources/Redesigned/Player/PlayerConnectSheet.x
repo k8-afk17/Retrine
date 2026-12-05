@@ -1,5 +1,6 @@
 // Spotify's Connect sheet: the card of the device playing draws the same product glyph as the player's Connect
-// button (SGRPlayerLocalProductSymbol), AirPods 4 for AirPods 4, where Spotify draws headphones for any of them.
+// button (SGRPlayerLocalProductSymbol), AirPods 4 for AirPods 4, where Spotify draws headphones for any of them. Only
+// with Music app icons on (SGRKeyPlayerMusicIcons), as the button.
 // The card is SwiftUI, so its glyph is an image layer of the sheet's hosting view, not a view: that layer is hidden
 // and the glyph drawn over the same frame, in the color of the card's play indicator. Spotify redraws the card on its
 // own time, not the audio route's, so what is hidden follows what Spotify has drawn (SGRSheetMark).
@@ -188,7 +189,7 @@ static void unwatch(SGRSheetMark *mark) {
 static void watchSheet(UIViewController *picker, BOOL on) {
     SGRSheetMark *mark = sheetMark(picker);
     unwatch(mark);
-    if (!on) return;
+    if (!on || !SGEnabled(SGRKeyPlayerMusicIcons)) return;
     __weak UIViewController *weakPicker = picker;
     mark.observer = CFRunLoopObserverCreateWithHandler(kCFAllocatorDefault, kCFRunLoopBeforeWaiting | kCFRunLoopExit, true, 1999999,
                                                        ^(CFRunLoopObserverRef observer, CFRunLoopActivity activity) {
