@@ -17,12 +17,14 @@ static const CFTimeInterval kLookAgain = 3;
 
 @implementation SGRRouteModel {
     CBCentralManager *_manager;
-    NSMutableDictionary<NSString *, NSNumber *> *_products;   // output UID -> product ID, read
+    NSMutableDictionary<NSString *, NSArray<NSNumber *> *> *_products;   // output UID -> product IDs, read
     NSMutableSet<NSString *> *_checked;                         // output UIDs read since launch
     NSString *_wantedName, *_wantedUID;                         // the output to read: only the one playing
     CFAbsoluteTime _lookedAt;
-    CBPeripheral *_reading;                                     // on main, with the UID it is read for
-    NSString *_readingUID;
+    CBPeripheral *_reading;                                     // on main: the accessory being read,
+    NSMutableArray<CBPeripheral *> *_queued;                    // the others with the output's name, after it,
+    NSMutableSet<NSNumber *> *_answers;                         // what those read so far answered,
+    NSString *_readingUID;                                      // and the output they are read for
     NSUInteger _readID;
     dispatch_queue_t _writes;
 }
@@ -45,8 +47,13 @@ static NSURL *cacheURL(void) {
     if ((self = [super init])) {
         NSDictionary *kept = [NSDictionary dictionaryWithContentsOfURL:cacheURL() error:nil];
         _products = [NSMutableDictionary dictionary];
-        for (NSString *uid in kept)
-            if ([uid isKindOfClass:NSString.class] && [kept[uid] isKindOfClass:NSNumber.class]) _products[uid] = kept[uid];
+        for (NSString *uid in kept) {
+            NSArray *products = kept[uid];
+            if (![uid isKindOfClass:NSString.class] || ![products isKindOfClass:NSArray.class]) continue;
+            BOOL numbers = YES;
+            for (id product in products) numbers = numbers && [product isKindOfClass:NSNumber.class];
+            if (numbers) _products[uid] = products;
+        }
         _checked = [NSMutableSet set];
         // In the order the snapshots were taken, so an older one never lands over a newer one.
         _writes = dispatch_queue_create("Retrine.output-products", DISPATCH_QUEUE_SERIAL);
@@ -54,25 +61,26 @@ static NSURL *cacheURL(void) {
     return self;
 }
 
-- (NSUInteger)productNamed:(NSString *)name uid:(NSString *)uid {
-    if (!name.length || !uid.length) return 0;
-    NSNumber *known;
+- (NSArray<NSNumber *> *)productsNamed:(NSString *)name uid:(NSString *)uid {
+    if (!name.length || !uid.length) return @[];
+    NSArray<NSNumber *> *known;
     @synchronized (self) {
         known = _products[uid];
         // Kept from an earlier launch, it is answered at once and read again once: the accessory may have changed.
-        if ([_checked containsObject:uid]) return known.unsignedIntegerValue;
+        if ([_checked containsObject:uid]) return known ?: @[];
         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-        if ([_wantedUID isEqual:uid] && now - _lookedAt < kLookAgain) return known.unsignedIntegerValue;
+        if ([_wantedUID isEqual:uid] && now - _lookedAt < kLookAgain) return known ?: @[];
         _wantedName = [name copy];
         _wantedUID = [uid copy];
         _lookedAt = now;
     }
     dispatch_async(dispatch_get_main_queue(), ^{ [self look]; });
-    return known.unsignedIntegerValue;
+    return known ?: @[];
 }
 
 // On main. Peripherals already connected to this iPhone and offering Device Information: the headphones playing are
-// among them while they play. One read at a time, of the output playing only.
+// among them while they play. Only the output playing is read, and each accessory with its name in turn: AirPods are
+// more than one.
 - (void)look {
     if (!SGEnabled(SGRKeyPlayerMusicIcons)) return;
     if (CBManager.authorization == CBManagerAuthorizationDenied || CBManager.authorization == CBManagerAuthorizationRestricted) return;
@@ -81,7 +89,7 @@ static NSURL *cacheURL(void) {
                                                       options:@{CBCentralManagerOptionShowPowerAlertKey: @NO}];
         return;   // centralManagerDidUpdateState: looks again once it is powered on
     }
-    if (_manager.state != CBManagerStatePoweredOn || _reading) return;
+    if (_manager.state != CBManagerStatePoweredOn || _readingUID) return;
     NSString *name, *uid;
     @synchronized (self) {
         if (!_wantedUID || [_checked containsObject:_wantedUID]) return;
@@ -91,11 +99,18 @@ static NSURL *cacheURL(void) {
     NSMutableArray<CBPeripheral *> *named = [NSMutableArray array];
     for (CBPeripheral *peripheral in [_manager retrieveConnectedPeripheralsWithServices:@[[CBUUID UUIDWithString:@"180A"]]])
         if ([peripheral.name isEqual:name]) [named addObject:peripheral];
-    // Two accessories with the output's name: which one plays cannot be told, so neither is read and the glyph stays.
-    if (named.count != 1) return;
-    CBPeripheral *peripheral = named.firstObject;
-    _reading = peripheral;
+    if (!named.count) return;
     _readingUID = uid;
+    _queued = named;
+    _answers = [NSMutableSet set];
+    [self readNext];
+}
+
+- (void)readNext {
+    CBPeripheral *peripheral = _queued.firstObject;
+    if (!peripheral) { [self finish]; return; }
+    [_queued removeObjectAtIndex:0];
+    _reading = peripheral;
     NSUInteger readID = ++_readID;
     peripheral.delegate = self;
     [_manager connectPeripheral:peripheral options:nil];
@@ -139,40 +154,49 @@ static NSURL *cacheURL(void) {
 // PnP ID: the source of the vendor ID (1 = Bluetooth SIG, 2 = USB-IF), then vendor, product and version, little endian.
 - (void)peripheral:(CBPeripheral *)peripheral didUpdateValueForCharacteristic:(CBCharacteristic *)pnp error:(NSError *)error {
     const uint8_t *bytes = pnp.value.bytes;
-    NSString *uid = _readingUID;
-    if (peripheral == _reading && uid && pnp.value.length >= 5) {
+    if (peripheral == _reading && pnp.value.length >= 5) {
         uint16_t vendor = bytes[1] | bytes[2] << 8, product = bytes[3] | bytes[4] << 8;
         // 0x004C is Apple's only as a Bluetooth SIG company ID. Another maker's accessory is remembered as 0, so it is
         // not read again on every route change.
         BOOL apple = bytes[0] == 0x01 && vendor == kAppleVendor;
-        NSNumber *value = @(apple ? product : 0);
-        NSDictionary *kept;
-        BOOL changed;
-        @synchronized (self) {
-            changed = ![_products[uid] isEqual:value];
-            _products[uid] = value;
-            [_checked addObject:uid];
-            kept = [_products copy];
-        }
-        dispatch_async(_writes, ^{ [kept writeToURL:cacheURL() error:nil]; });
+        [_answers addObject:@(apple ? product : 0)];
         SGLog(@"redesign player: Bluetooth LE source %u vendor 0x%04x product 0x%04x", bytes[0], vendor, product);
-        if (changed) [NSNotificationCenter.defaultCenter postNotificationName:SGRAppleProductChangedNotification object:nil];
     }
     [self done:peripheral];
 }
 
-// The link was the system's before this read and stays its own: only this app's use of it ends. A read that ended
-// without an answer leaves its output unchecked, to be looked for again on a later ask.
+// The link was the system's before this read and stays its own: only this app's use of it ends. The next accessory
+// with the output's name is read after it.
 - (void)done:(CBPeripheral *)peripheral {
-    if (peripheral == _reading) {
-        _reading = nil;
-        _readingUID = nil;
-    }
     [_manager cancelPeripheralConnection:peripheral];
+    if (peripheral != _reading) return;
+    _reading = nil;
+    [self readNext];
+}
+
+// Every accessory with the output's name read. None answering leaves the output unchecked, to be looked for again on a
+// later ask.
+- (void)finish {
+    NSString *uid = _readingUID;
+    NSSet<NSNumber *> *answers = _answers;
+    _readingUID = nil;
+    _answers = nil;
+    if (!uid || !answers.count) return;
+    NSArray<NSNumber *> *value = [answers.allObjects sortedArrayUsingSelector:@selector(compare:)];
+    NSDictionary *kept;
+    BOOL changed;
+    @synchronized (self) {
+        changed = ![_products[uid] isEqual:value];
+        _products[uid] = value;
+        [_checked addObject:uid];
+        kept = [_products copy];
+    }
+    dispatch_async(_writes, ^{ [kept writeToURL:cacheURL() error:nil]; });
+    if (changed) [NSNotificationCenter.defaultCenter postNotificationName:SGRAppleProductChangedNotification object:nil];
 }
 
 @end
 
-NSUInteger SGRAppleProductOf(NSString *name, NSString *uid) {
-    return [SGRRouteModel.shared productNamed:name uid:uid];
+NSArray<NSNumber *> *SGRAppleProductsOf(NSString *name, NSString *uid) {
+    return [SGRRouteModel.shared productsNamed:name uid:uid];
 }

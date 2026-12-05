@@ -848,11 +848,17 @@ static NSString *bluetoothSymbol(Class controller, AVAudioSessionPortDescription
     NSString *port = device.portType;
     if (![port isEqual:AVAudioSessionPortBluetoothA2DP] && ![port isEqual:AVAudioSessionPortBluetoothLE] &&
         ![port isEqual:AVAudioSessionPortBluetoothHFP]) return nil;
-    NSUInteger product = SGRAppleProductOf(device.portName, device.UID);
-    if (!product) return nil;
-    // The table's answer is the product's own glyph, even one named by an identifier rather than a word.
-    NSString *name = sendTo(controller, @"_symbolNameForProductIdentifier:", [NSString stringWithFormat:@"76,%lu", (unsigned long)product]);
-    return drawable(@[name ?: @""]) ?: drawable(productSymbols(product));
+    // AirPods answer more than one ID (0x201B and 0x201C for AirPods 4): taken when all of them draw the same glyph.
+    NSString *symbol;
+    for (NSNumber *answer in SGRAppleProductsOf(device.portName, device.UID)) {
+        NSUInteger product = answer.unsignedIntegerValue;
+        // The table's answer is the product's own glyph, even one named by an identifier rather than a word.
+        NSString *name = product ? sendTo(controller, @"_symbolNameForProductIdentifier:", [NSString stringWithFormat:@"76,%lu", (unsigned long)product]) : nil;
+        name = product ? drawable(@[name ?: @""]) ?: drawable(productSymbols(product)) : nil;
+        if (!name || (symbol && ![symbol isEqual:name])) return nil;
+        symbol = name;
+    }
+    return symbol;
 }
 
 // The best glyph for `routes` (the active route and the system's) and the session's output `device`, and in `source`
