@@ -14,6 +14,7 @@ static const uint16_t kAppleVendor = 0x004C;
     CBCentralManager *_manager;
     NSMutableDictionary<NSString *, NSNumber *> *_products;   // device name -> product ID, read
     NSMutableSet<NSString *> *_wanted;                          // names asked for and not read yet
+    NSMutableSet<NSString *> *_checked;                         // names read again since launch, or being read
     NSMutableSet<CBPeripheral *> *_reading;
 }
 
@@ -24,10 +25,21 @@ static const uint16_t kAppleVendor = 0x004C;
     return model;
 }
 
+// What was read, kept across launches so AirPods back from their case or a relaunch draw at once, before a read.
+// A cache file rather than a setting: device names stay out of settings backups and reports.
+static NSURL *cacheURL(void) {
+    NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+    return [caches URLByAppendingPathComponent:@"Retrine-route-products.plist"];
+}
+
 - (instancetype)init {
     if ((self = [super init])) {
+        NSDictionary *kept = [NSDictionary dictionaryWithContentsOfURL:cacheURL() error:nil];
         _products = [NSMutableDictionary dictionary];
+        for (NSString *name in kept)
+            if ([name isKindOfClass:NSString.class] && [kept[name] isKindOfClass:NSNumber.class]) _products[name] = kept[name];
         _wanted = [NSMutableSet set];
+        _checked = [NSMutableSet set];
         _reading = [NSMutableSet set];
     }
     return self;
@@ -35,13 +47,16 @@ static const uint16_t kAppleVendor = 0x004C;
 
 - (NSUInteger)productNamed:(NSString *)name {
     if (!name.length) return 0;
+    NSNumber *known;
     @synchronized (self) {
-        NSNumber *known = _products[name];
-        if (known) return known.unsignedIntegerValue;
+        known = _products[name];
+        // Kept from an earlier launch, it is answered at once and read again once: new AirPods may keep the old name.
+        if (known && [_checked containsObject:name]) return known.unsignedIntegerValue;
+        [_checked addObject:name];
         [_wanted addObject:name];
     }
     dispatch_async(dispatch_get_main_queue(), ^{ [self look]; });
-    return 0;
+    return known.unsignedIntegerValue;
 }
 
 // On main. Peripherals already connected to this iPhone and offering Device Information: the headphones playing are
@@ -96,10 +111,13 @@ static const uint16_t kAppleVendor = 0x004C;
         NSString *name = peripheral.name;
         // Another maker's accessory is remembered as 0, so it is not read again on every route change.
         BOOL apple = vendor == kAppleVendor;
+        NSDictionary *kept;
         if (name.length) @synchronized (self) {
             _products[name] = @(apple ? product : 0);
             [_wanted removeObject:name];
+            kept = [_products copy];
         }
+        if (kept) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ [kept writeToURL:cacheURL() error:nil]; });
         SGLog(@"redesign player: Bluetooth LE vendor 0x%04x product 0x%04x", vendor, product);
         if (apple) [NSNotificationCenter.defaultCenter postNotificationName:SGRAppleProductFoundNotification object:nil];
     }

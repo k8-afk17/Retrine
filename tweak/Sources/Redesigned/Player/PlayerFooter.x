@@ -716,7 +716,9 @@ static NSUInteger appleProduct(id text) {
     return value >= 0x2000 && value <= 0x20FF ? value : 0;
 }
 
-// Newest symbol name first, older names after it for the iOS versions that lack it.
+// Only for an iOS whose own table (bluetoothSymbol) lacks a model: newest symbol name first, older names after it for
+// the iOS versions that lack it, and only names this iOS draws are used. A new model is one more case: its Bluetooth
+// product ID (the log's "Bluetooth LE ... product" line) and its names, listed before iOS ships them if they are known.
 static NSArray<NSString *> *productSymbols(NSUInteger product) {
     switch (product) {
         case 0x2002: case 0x200F: return @[@"airpods.gen2", @"airpods"];
@@ -735,8 +737,20 @@ static NSArray<NSString *> *productSymbols(NSUInteger product) {
 }
 
 // The device's name, which this app can read when the system keeps the model from it: iOS names AirPods "Kim's
-// AirPods Pro", and a name given in Korean says 에어팟. Its generation is read from what follows the product's
-// name ("AirPods 4th gen", "에어팟 프로 3"). A name without one draws plain AirPods.
+// AirPods Pro", and a name given in Korean says 에어팟. Its generation is the first number after the product's name
+// ("AirPods 4th gen", "에어팟 프로 3"), and the glyph that generation's or the newest older one this iOS draws, so a
+// future "AirPods 5" draws airpods.gen5 once iOS has it and AirPods 4 until then. A name without one draws plain AirPods.
+static NSArray<NSString *> *generations(NSString *format, NSString *rest, NSInteger oldest, NSArray<NSString *> *then) {
+    NSScanner *scanner = [NSScanner scannerWithString:rest];
+    [scanner scanUpToCharactersFromSet:NSCharacterSet.decimalDigitCharacterSet intoString:nil];
+    NSInteger generation = 0;
+    [scanner scanInteger:&generation];
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (NSInteger n = MIN(generation, 20); n >= oldest; n--) [names addObject:[NSString stringWithFormat:format, (long)n]];
+    [names addObjectsFromArray:then];
+    return names;
+}
+
 static NSString *nameSymbol(NSString *name) {
     if (![name isKindOfClass:NSString.class]) return nil;
     NSString *lower = name.lowercaseString;
@@ -744,13 +758,10 @@ static NSString *nameSymbol(NSString *name) {
     if (product.location == NSNotFound) product = [lower rangeOfString:@"에어팟"];
     if (product.location != NSNotFound) {
         NSString *rest = [lower substringFromIndex:NSMaxRange(product)];
-        BOOL three = [rest containsString:@"3"], four = [rest containsString:@"4"];
         if ([rest containsString:@"max"] || [rest containsString:@"맥스"]) return drawable(productSymbols(0x200A));
         if ([rest containsString:@"pro"] || [rest containsString:@"프로"])
-            return drawable(three ? @[@"airpods.pro.gen3", @"airpods.pro", @"airpodspro"] : productSymbols(0x200E));
-        if (four) return drawable(productSymbols(0x2019));
-        if (three) return drawable(productSymbols(0x2013));
-        return drawable(@[@"airpods"]);
+            return drawable(generations(@"airpods.pro.gen%ld", rest, 3, @[@"airpods.pro", @"airpodspro"]));
+        return drawable(generations(@"airpods.gen%ld", rest, 2, @[@"airpods"]));
     }
     if ([lower containsString:@"powerbeats"]) return drawable(productSymbols(0x200B));
     if ([lower containsString:@"beats"]) return drawable(@[@"beats.headphones", @"headphones"]);
@@ -867,6 +878,25 @@ static NSArray *systemRoutes(id active) {
     return routes;
 }
 
+// What is at hand on main for `device` without asking the system: its Bluetooth product as already read, else its name,
+// else its kind of port. Nil for this iPhone's own speaker.
+static NSString *quickSymbol(AVAudioSessionPortDescription *device) {
+    NSString *port = device.portType;
+    if ([port isEqual:AVAudioSessionPortBuiltInSpeaker] || [port isEqual:AVAudioSessionPortBuiltInReceiver]) return nil;
+    return bluetoothSymbol(NSClassFromString(@"MPAVRoutingController"), device) ?: nameSymbol(device.portName) ?: portSymbol(port);
+}
+
+NSString *SGRPlayerLocalProductSymbol(void) {
+    if (remoteSymbol() || !SGEnabled(SGRKeyPlayerMusicIcons)) return nil;
+    AVAudioSessionPortDescription *device = AVAudioSession.sharedInstance.currentRoute.outputs.firstObject;
+    NSString *port = device.portType;
+    // An output that changed since the player last looked (AirPods back from their case) is looked up here at once:
+    // Spotify's sheet draws it before the route change reaches the player.
+    NSString *symbol = [sg_portID isEqual:device.UID ?: port] ? sg_portSymbol : quickSymbol(device);
+    if (!symbol || [symbol isEqual:portSymbol(port)] || [symbol isEqual:kConnectSymbol] || [symbol isEqual:@"person.2.fill"]) return nil;
+    return symbol;
+}
+
 static void requestRoute(void) {
     NSUInteger generation = ++sg_routeGeneration;
     if (!sg_routeOwner.window) return;
@@ -874,8 +904,7 @@ static void requestRoute(void) {
     NSString *port = device.portType, *uid = device.UID ?: port;
     BOOL local = [port isEqual:AVAudioSessionPortBuiltInSpeaker] || [port isEqual:AVAudioSessionPortBuiltInReceiver];
     // Only what is at hand here; the system's routes and devices are asked off the main thread, below.
-    if (!sg_portSymbol || ![sg_portID isEqual:uid])
-        sg_portSymbol = (local ? nil : bluetoothSymbol(NSClassFromString(@"MPAVRoutingController"), device) ?: nameSymbol(device.portName)) ?: portSymbol(port);
+    if (!sg_portSymbol || ![sg_portID isEqual:uid]) sg_portSymbol = quickSymbol(device) ?: portSymbol(port);
     sg_portID = [uid copy];
     sg_remoteSymbol = remoteSymbol();
     SGRPlayerRefreshConnect();
@@ -890,11 +919,8 @@ static void requestRoute(void) {
             if (askFlag(route, @"isSplitRoute")) name = @"person.2.fill";
             else if (askFlag(route, @"isDeviceSpeakerRoute")) name = portSymbol(port);
             else name = deviceSymbol(systemRoutes(route), device, &source);
-            NSArray *devices = mediaRemoteDevices(route);
-            NSString *line = [NSString stringWithFormat:@"%@ %@ product %@, %lu devices %@ model %@ -> %@ from %@",
-                              NSStringFromClass([route class]), port, sendTo(route, @"productIdentifier", nil),
-                              (unsigned long)devices.count, NSStringFromClass([devices.firstObject class]),
-                              sendTo(devices.firstObject, @"modelID", nil), name, source];
+            NSString *line = [NSString stringWithFormat:@"%@ %@ product %@ -> %@ from %@", NSStringFromClass([route class]),
+                              port, sendTo(route, @"productIdentifier", nil), name, source];
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (generation != sg_routeGeneration || !sg_routeOwner.window) return;
                 static NSString *logged;
