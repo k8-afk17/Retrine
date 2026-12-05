@@ -22,7 +22,8 @@ BOOL SGRedesignedUI(void) { return YES; }
 // required, so it shows either way, and links to two people, as SpicyLyrics.m's community syncs do.
 NSString *SGLyricsCreditFor(NSString *trackID) { return [NSUserDefaults.standardUserDefaults stringForKey:@"credit"] ?: @"the harness"; }
 NSNotificationName const SGLyricsSourceChosenNotification = @"spotifyglass.lyricsSourceChosen";
-NSString *SGLyricsLeadArtist(NSString *artist) { return artist; }
+// Older comparison trees do not define this helper in SongMatch.m.
+__attribute__((weak)) NSString *SGLyricsLeadArtist(NSString *artist) { return artist; }
 NSURL *SGLyricsURL(NSString *base, NSDictionary<NSString *, NSString *> *query) {
     NSURLComponents *url = [NSURLComponents componentsWithString:base];
     NSMutableArray<NSURLQueryItem *> *items = [NSMutableArray array];

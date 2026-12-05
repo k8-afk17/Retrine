@@ -235,9 +235,12 @@ static void platformChecks(void) {
 @end
 @protocol DJFixtureSource <UITableViewDataSource>
 @property(readonly) NSUInteger nativeMoves, permissions;
+@property BOOL denyMoves;
 @end
 @interface SGDJFixture : NSObject
 + (id<DJFixtureSource>)sourceFor:(UITableView *)table;
++ (id<UITableViewDataSource>)moveOnlyFor:(UITableView *)table;
++ (id<UITableViewDataSource>)stationaryFor:(UITableView *)table;
 + (void)show:(NSArray *)ids on:(id)source;
 @end
 static id<DJFixtureSource> dataSource;
@@ -296,6 +299,54 @@ static void enter(void) {
     queue.track = source.state.track;
     source.physicalQueue = queue;
     (void)rows();
+}
+
+@interface UITableView (FixtureReorderEligibility)
+- (BOOL)_canMoveRowAtIndexPath:(NSIndexPath *)path;
+@end
+static void reportCurrent(SPTPlayerTrack *track,NSArray *future);
+static void diffableChecks(NSString *scenario) {
+    BOOL stationary = [scenario isEqual:@"diffable-stationary"], custom = [scenario isEqual:@"diffable-custom"];
+    id (^bind)(UITableView *) = ^id(UITableView *t){
+        if (stationary) return [SGDJFixture stationaryFor:t];
+        if (custom) return [SGDJFixture sourceFor:t];
+        return [SGDJFixture moveOnlyFor:t];
+    };
+    UITableView *first = [UITableView new];
+    dataSource = bind(first);
+    id vc = [_TtC14Queue_ViewImpl19QueueViewController new];
+    [vc setView:first]; [vc viewDidAppear:NO];
+    UITableView *table = [UITableView new];
+    dataSource = bind(table);
+    [SGDJFixture show:@[@"a"] on:dataSource];
+    [vc setView:table]; [vc viewDidAppear:NO];
+    if (stationary) {
+        HARNESS_CHECK(![table _canMoveRowAtIndexPath:row(0)]);
+        return;
+    }
+    if (custom) {
+        dataSource.denyMoves = YES;
+        HARNESS_CHECK(![table _canMoveRowAtIndexPath:row(0)]);
+        dataSource.denyMoves = NO;
+        HARNESS_CHECK([table _canMoveRowAtIndexPath:row(0)]);
+        return;
+    }
+    HARNESS_CHECK([table _canMoveRowAtIndexPath:row(0)]);
+    HARNESS_CHECK([dataSource tableView:table canMoveRowAtIndexPath:row(0)]);
+    enter();
+    SPTPlayerTrack *voice = song(@"a",@"spotify:media:upnext");
+    reportCurrent(source.state.track,[@[voice] arrayByAddingObjectsFromArray:source.state.future]);
+    HARNESS_CHECK(([rows() isEqual:@[@"a-card",@"a",@"b",@"c"]]));
+    HARNESS_CHECK(![table _canMoveRowAtIndexPath:row(0)]);
+    HARNESS_CHECK(![table _canMoveRowAtIndexPath:row(1)]);
+    HARNESS_CHECK([table _canMoveRowAtIndexPath:row(2)]);
+    UITableView *other = [UITableView new];
+    __attribute__((objc_precise_lifetime)) id otherSource = bind(other);
+    [SGDJFixture show:@[@"a-card"] on:otherSource];
+    HARNESS_CHECK([other _canMoveRowAtIndexPath:row(0)]);
+    send(snapshot(@"spotify:album:outside"));
+    [SGDJFixture show:@[@"a"] on:dataSource];
+    HARNESS_CHECK([table _canMoveRowAtIndexPath:row(0)]);
 }
 
 static void copyChecks(NSString *scenario) {
@@ -1807,7 +1858,8 @@ int main(int argc, char **argv) {
         source = [DJSource new]; queue = [DJQueueSnapshot new]; queue.nextTracks = @[]; reader = [DJReader new];
         NSString *scenario = @(argv[1]);
         [NSUserDefaults.standardUserDefaults removeObjectForKey:SGKeyDJQueueSession];
-        if ([scenario hasPrefix:@"catchup-"]) catchUp(scenario);
+        if ([scenario hasPrefix:@"diffable-"]) diffableChecks(scenario);
+        else if ([scenario hasPrefix:@"catchup-"]) catchUp(scenario);
         else if ([scenario isEqual:@"rebind-during-recovery"]) rebindDuringRecovery();
         else if ([scenario hasPrefix:@"handoff-"]) heldHandoff([scenario hasSuffix:@"rebind"]);
         else if ([scenario hasPrefix:@"fanout-"]) fanOutReaders([scenario hasSuffix:@"release"]);

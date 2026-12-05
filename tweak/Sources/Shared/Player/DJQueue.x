@@ -47,6 +47,7 @@ static NSMutableOrderedSet *sPicked;
 @implementation SGDJPassage
 @end
 @interface SGDJRowBridge : NSObject
++ (Class)diffableBaseClassForDataSource:(id)source;
 + (NSString *)rowIDInTable:(UITableView *)table atIndexPath:(NSIndexPath *)path;
 @end
 @interface SGDJGesture : NSObject
@@ -522,13 +523,20 @@ static void installSource(UITableView *table) {
     Method method = class_getInstanceMethod(cls,move);
     if (!method || objc_getAssociatedObject(cls,&installed)) return;
     IMP original = method_getImplementation(method);
+    Class diffable = [SGDJRowBridge diffableBaseClassForDataSource:table.dataSource];
+    if (!diffable && [cls isSubclassOfClass:UITableViewDiffableDataSource.class])
+        diffable = UITableViewDiffableDataSource.class;
+    if (diffable && original == class_getMethodImplementation(diffable,move)) return;
     class_replaceMethod(cls,move,imp_implementationWithBlock(^(id ds,UITableView *t,NSIndexPath *from,NSIndexPath *to){
         commitMove(ds,t,from,to,original);
     }),method_getTypeEncoding(method));
     Method permission = class_getInstanceMethod(cls,can);
     IMP native = method_getImplementation(permission);
+    BOOL inheritedDiffableCan = diffable && native == class_getMethodImplementation(diffable,can);
     if (native) class_replaceMethod(cls,can,imp_implementationWithBlock(^BOOL(id ds,UITableView *t,NSIndexPath *path){
-        if (!sDJActive || t != tableInPage(sQueuePageView)) return ((BOOL (*)(id,SEL,id,id))native)(ds,can,t,path);
+        // UIKit treats a move-only diffable source as movable until it sees a canMove override.
+        if (!sDJActive || t != tableInPage(sQueuePageView))
+            return inheritedDiffableCan || ((BOOL (*)(id,SEL,id,id))native)(ds,can,t,path);
         NSUInteger i = uniqueRow(sQueue,displayUID(t,path));
         return sSetDeterminate && i != NSNotFound && (i<sHandPrefix.count ||
             (!isCardRow(sQueue[i]) && (NSInteger)i>topPairEnd(sQueue)));

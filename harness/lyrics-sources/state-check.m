@@ -194,8 +194,8 @@ NSString *const SGImportedLRCKey = @"importedlrc";
 + (instancetype)sourceWithKey:(NSString *)key name:(NSString *)name detail:(NSString *)detail { return [self new]; }
 @end
 NSString *SGL(NSString *key, NSString *english) { return english; }
-// Song matching is covered by lyrics-sources/genius-lyrics; this fixture's artist is always Singer.
-NSString *SGLyricsLeadArtist(NSString *artist) { return artist; }
+// Older comparison trees do not define this helper in SongMatch.m.
+__attribute__((weak)) NSString *SGLyricsLeadArtist(NSString *artist) { return artist; }
 static BOOL sg_testTranslations;
 static void (^sg_translationReply)(NSDictionary *);
 static NSArray *sg_translatedLines;
