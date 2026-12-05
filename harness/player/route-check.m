@@ -529,6 +529,9 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     CAShapeLayer *ink = [CAShapeLayer layer];
     ink.fillColor = UIColor.greenColor.CGColor;
     [indicator.layer addSublayer:ink];
+    // Spotify's indicator is several nested views named for it: they count as one.
+    [indicator addSubview:[[FixturePlayIndicator alloc] initWithFrame:indicator.bounds]];
+    [indicator.subviews.lastObject addSubview:[[FixturePlayIndicator alloc] initWithFrame:indicator.bounds]];
     [playing addSubview:indicator];
     for (NSNumber *permission in @[@(CBManagerAuthorizationNotDetermined), @(CBManagerAuthorizationDenied),
                                    @(CBManagerAuthorizationRestricted)]) {

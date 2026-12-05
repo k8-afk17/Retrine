@@ -88,16 +88,18 @@ static BOOL visible(CALayer *layer, SGRSheetMark *mark) {
 }
 
 static CALayer *indicatorLayer(UIView *root, SGRSheetMark *mark) {
-    __block CALayer *found;
+    __block UIView *found;
     __block NSUInteger count = 0;
     SGForEachView(root, ^(UIView *view) {
         [mark watch:view.layer key:@"sublayers"];
+        // One indicator is several nested views named for it (its host, its view, its animation): only the outermost counts.
+        if (found && [view isDescendantOfView:found]) return;
         if (SGClassNamed(view.class, @"PlayIndicator") && visible(view.layer, mark)) {
-            found = view.layer;
+            found = view;
             count++;
         }
     });
-    return count == 1 ? found : nil;
+    return count == 1 ? found.layer : nil;
 }
 
 static CALayer *playingCard(UIView *root, SGRSheetMark *mark, CALayer *indicator) {
