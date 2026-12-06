@@ -323,6 +323,8 @@ void SGRAppleProductsSelect(NSString *name, NSString *uid, NSUInteger epoch, BOO
 }
 
 NSTimeInterval SGRAppleProductHold(NSString *uid) {
-    if (!activeRead || activeSymbol || activeEpoch != SGRAppleProductsEpoch() || ![activeUID isEqual:uid] || knownProduct(uid)) return 0;
+    // A read that ended without a product (two answers that disagree, an unknown one) holds nothing more.
+    if (!activeRead || activeSymbol || activeEpoch != SGRAppleProductsEpoch() || SGRAppleProductsTerminal(activeEpoch) ||
+        ![activeUID isEqual:uid] || knownProduct(uid)) return 0;
     return MAX(0, kFirstSightHold - (CFAbsoluteTimeGetCurrent() - activeStart));
 }

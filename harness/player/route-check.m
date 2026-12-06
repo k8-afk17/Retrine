@@ -525,7 +525,8 @@ static void retryChecks(SGRGlyphView *button, UIView *footer, UIViewController *
         changed(UIApplicationWillEnterForegroundNotification);
         HARNESS_CHECK(centralInits == starts && !radioTimer);
         if (last.unsignedShortValue == 0x201C) checkProduct(button, @"airpods.gen4");
-        else HARNESS_CHECK(!SGRPlayerLocalProductSymbol() && [button.symbol isEqual:@"hifispeaker.fill"]);
+        else { NSLog(@"[route] at cafe %@ button=%@ local=%@ terminal=%d", last, button.symbol, SGRPlayerLocalProductSymbol(), SGRAppleProductsTerminal(SGRAppleProductsEpoch()));
+        HARNESS_CHECK(!SGRPlayerLocalProductSymbol() && [button.symbol isEqual:@"hifispeaker.fill"]); }
     }
     outputName = @"Renamed";
     useNewPeripherals();
