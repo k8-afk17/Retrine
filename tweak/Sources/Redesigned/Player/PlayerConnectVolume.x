@@ -221,8 +221,18 @@ static void provideAggregator(id aggregator, uint64_t generation) {
 %hook _TtC22Connect_AggregatorImpl24ConnectAggregatorService
 - (id)provideConnectAggregatorLegacyAPI {
     uint64_t generation = atomic_fetch_add_explicit(&sg_providerIngress, 1, memory_order_relaxed) + 1;
-    SGRAppleProductsInvalidate();
     id aggregator = %orig;
+    // Spotify asks for its aggregator many times a second while the player shows, the same one each time (309 of 361
+    // epoch moves in one session on an iPhone 17): each move dropped the Bluetooth product just read and drew the
+    // generic speaker until it was read again (issue #131). Only a different aggregator is a new route, and only from
+    // the newest call: an older call returning late is turned down by provideAggregator, so it moves nothing either.
+    // Judged and invalidated under one lock: a newer call installing between the two would otherwise have its read
+    // dropped by this older one.
+    os_unfair_lock_lock(&sg_aggregatorLock);
+    BOOL same = sg_aggregatorSeen && aggregator && aggregator == sg_aggregator;
+    BOOL stale = generation < sg_installedProvider;
+    if (!same && !stale) SGRAppleProductsInvalidate();
+    os_unfair_lock_unlock(&sg_aggregatorLock);
     provideAggregator(aggregator, generation);
     return aggregator;
 }

@@ -19,8 +19,6 @@ static const CGFloat kRowHeight = 34, kGlyphSize = 13, kGlyphGap = 4;
 // The Music app's volume row reaches this far past the player's side margins: its speaker glyphs stand at 34 pt and
 // its track runs from 57 to 336 pt on a 402 pt screen.
 static const CGFloat kRowOut = 5;
-// The Connect slider stands in, empty, at this alpha where the route keeps its own volume (CarPlay).
-static const CGFloat kLockedAlpha = 0.5;
 // MPVolumeView also keeps its slider back for a moment as the player opens: the row locks only once that has lasted.
 static const NSTimeInterval kLockDelay = 0.5;
 // The speaker glyphs' ink: plain white 0.6 over a dark backdrop, which is the Music app's added white (0.46) there.
@@ -38,7 +36,18 @@ static const CGFloat kGlyphsHalf = 14;
 @interface SGRVolumeView : MPVolumeView
 @end
 
+@interface MPVolumeView (SGRSlider)
+- (void)_setShowsVolumeSlider:(BOOL)shows;
+@end
+
 @implementation SGRVolumeView
+
+// Where the route keeps its own volume (CarPlay), MPVolumeView takes its slider out and shows the route's name instead.
+// Kept, the slider turns itself off: its filled part and thumb go and the bar reads empty at full opacity, as the Music
+// app's player shows it, on the same bar rather than one swapped in.
+- (void)_setShowsVolumeSlider:(BOOL)shows {
+    [super _setShowsVolumeSlider:YES];
+}
 
 - (void)layoutSubviews {
     [super layoutSubviews];
@@ -136,7 +145,8 @@ static UIImageView *glyph(NSString *symbol) {
     if (_routeObserver) [NSNotificationCenter.defaultCenter removeObserver:_routeObserver];
 }
 
-// MPVolumeView hides its slider where the route keeps its own volume (CarPlay).
+// MPVolumeView takes its slider out where the route keeps its own volume (CarPlay), unless SGRVolumeView keeps it:
+// then the Connect slider stands in, empty.
 - (BOOL)localSliderShown {
     for (UISlider *slider in _volume.subviews) {
         if ([slider isKindOfClass:UISlider.class]) return !slider.hidden && slider.alpha > 0.01;
@@ -147,7 +157,7 @@ static UIImageView *glyph(NSString *symbol) {
 - (void)refreshVolume {
     double value;
     BOOL remote = SGRConnectReadVolume(&value);
-    // Without a slider of its own the row stays, empty and dimmed, and takes no drag, as the Music app's does.
+    // Without a slider of its own (SGRVolumeView keeps it, so only where that fails) the row stays, empty, and takes no drag.
     BOOL bare = !remote && ![self localSliderShown];
     CFTimeInterval now = CACurrentMediaTime();
     if (!bare) {
@@ -163,7 +173,6 @@ static UIImageView *glyph(NSString *symbol) {
     if (locked == _remote.enabled && self.window) SGLog(@"redesign player: volume row %@", locked ? @"locked" : @"unlocked");
     _remote.hidden = !remote && !locked;
     _remote.enabled = !locked;
-    _remote.alpha = locked ? kLockedAlpha : 1;
     // Locked, MPVolumeView may show the route's name where its slider was: it goes, and its layout still runs.
     _volume.hidden = remote || locked;
     if (locked) _remote.value = _remote.minimumValue;

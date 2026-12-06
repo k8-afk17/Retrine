@@ -178,10 +178,26 @@ static NSArray<CALayer *> *cardGlyphs(CALayer *card, SGRSheetMark *mark) {
     return glyphs;
 }
 
+// A layer whose card Spotify took out of the sheet shows nothing more, however unchanged it is.
+static BOOL inSheet(CALayer *layer, SGRSheetMark *mark) {
+    CALayer *root = mark.picker.view.layer;
+    for (CALayer *up = layer; up; up = up.superlayer) if (up == root) return YES;
+    return NO;
+}
+
 // With nothing to draw over the card (the product gone, or the card between two layouts), Spotify's masked glyph is
 // still its old one until it draws the device that took over (new contents, or a new layer beside it): until then it
 // stays masked under the product's glyph, at most kRedrawWait. Spotify then crossfades: the old layer stays masked
 // until it has faded out, so it never shows. NO when nothing is masked.
+// A card Spotify hides takes its glyph with it. Only hidden counts: a fading card's opacity is already 0 while it shows.
+static BOOL cardHidden(CALayer *layer, SGRSheetMark *mark) {
+    for (CALayer *up = layer.superlayer; up && up != mark.picker.view.layer; up = up.superlayer) {
+        [mark watch:up key:@"hidden"];
+        if (up.hidden) return YES;
+    }
+    return NO;
+}
+
 static BOOL holdGlyphs(SGRSheetMark *mark) {
     NSArray<CALayer *> *held = mark.masks.keyEnumerator.allObjects;
     if (!held.count) { mark.lost = 0; return NO; }
@@ -196,8 +212,11 @@ static BOOL holdGlyphs(SGRSheetMark *mark) {
     BOOL expired = now - mark.lost >= kRedrawWait, redrawn = NO;
     for (CALayer *layer in held) {
         [mark watch:layer key:@"contents"];
+        [mark watch:layer key:@"mask"];
         if (layer.superlayer) [mark watch:layer.superlayer key:@"sublayers"];
-        if (!layer.superlayer || (layer.contents ?: NSNull.null) != [mark.contents objectForKey:layer]) redrawn = YES;
+        // Spotify taking the mask off shows its glyph again: the overlay goes at once, not after kRedrawWait.
+        if (!inSheet(layer, mark) || cardHidden(layer, mark) || !layer.mask ||
+            (layer.contents ?: NSNull.null) != [mark.contents objectForKey:layer]) redrawn = YES;
         // Only a shown, unmasked sibling in the same place with something drawn is Spotify's new glyph: one it keeps
         // hidden, or places later, is not yet (watched, so it counts once it is).
         for (CALayer *beside in layer.superlayer.sublayers) {
@@ -212,8 +231,11 @@ static BOOL holdGlyphs(SGRSheetMark *mark) {
     NSMutableArray<CALayer *> *fading = [NSMutableArray array];
     if (!expired)
         for (CALayer *layer in held)
-            if (layer.superlayer && (layer.contents ?: NSNull.null) == [mark.contents objectForKey:layer] &&
+            // A layer Spotify hid shows nothing, so it is let go: kept masked, it would stop cardGlyphs from taking the
+            // new one for all of kRedrawWait, with Spotify's own glyph showing meanwhile.
+            if (inSheet(layer, mark) && !layer.hidden && !cardHidden(layer, mark) && layer.mask && (layer.contents ?: NSNull.null) == [mark.contents objectForKey:layer] &&
                 (layer.presentationLayer ?: layer).opacity > 0) [fading addObject:layer];
+    BOOL released = fading.count < held.count;
     [mark maskGlyphs:fading];
     // Opacity fades without telling anyone: looked at again shortly, until it has gone.
     if (fading.count)
@@ -221,6 +243,9 @@ static BOOL holdGlyphs(SGRSheetMark *mark) {
             [weakMark invalidate];
         });
     else mark.lost = 0;
+    // A layer let go changes nothing watched: the new glyph is looked for again now, not at the next change.
+    if (released)
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakMark invalidate]; });
     return YES;
 }
 

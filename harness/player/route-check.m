@@ -247,6 +247,8 @@ static void checkProduct(SGRGlyphView *button, NSString *symbol) {
 static void stableLocalChecks(FixtureService *service, SGRGlyphView *button, CALayer *glyph) {
     _TtC18Connect_VolumeImpl21AggregatorEventSource *events = [_TtC18Connect_VolumeImpl21AggregatorEventSource new];
     [events aggregator:service didUpdateActiveConnectEntity:service];
+    // A UID never read before: a known one draws its stored product at once, before the name (issue #131).
+    outputUID = @"stable";
     outputName = @"AirPods";
     namePeripherals(outputName, outputName);
     changed(AVAudioSessionRouteChangeNotification);
@@ -277,27 +279,36 @@ static void stableLocalChecks(FixtureService *service, SGRGlyphView *button, CAL
     checkProduct(button, @"airpods");
     answer(replies.count - 1, [FixtureRoute new]);
     checkProduct(button, @"airpods");
-    for (NSNumber *split in @[@YES, @NO]) {
-        changed(UIApplicationWillEnterForegroundNotification);
-        answer(replies.count - 1, @"airpods");
-        changed(UIApplicationWillEnterForegroundNotification);
-        FixtureRoute *route = [FixtureRoute new];
-        route.isSplitRoute = split.boolValue;
-        route.isDeviceSpeakerRoute = !split.boolValue;
-        answer(replies.count - 1, route);
-        NSString *explicitSymbol = split.boolValue ? @"person.2.fill" : @"hifispeaker.fill";
-        HARNESS_CHECK([button.symbol isEqual:explicitSymbol] && !SGRPlayerLocalProductSymbol());
-        postConfiguration(FixtureSession.sharedInstance);
-        drain();
-        HARNESS_CHECK([button.symbol isEqual:explicitSymbol] && !SGRPlayerLocalProductSymbol() && !glyph.mask);
-        answer(replies.count - 1, nil);
-        HARNESS_CHECK([button.symbol isEqual:explicitSymbol] && !SGRPlayerLocalProductSymbol() && !glyph.mask);
-        postConfiguration(FixtureSession.sharedInstance);
-        drain();
-        answer(replies.count - 1, @"airpods");
-        checkProduct(button, @"airpods");
-        HARNESS_CHECK(glyph.mask);
-    }
+    // A shared route: Spotify redraws its card's glyph for it, and only that drops the held mask (kRedrawWait otherwise).
+    id nativeContents = glyph.contents;
+    id redrawnContents = (__bridge id)[[[UIGraphicsImageRenderer alloc] initWithSize:glyph.bounds.size]
+        imageWithActions:^(UIGraphicsImageRendererContext *context) { [context fillRect:CGRectInset(glyph.bounds, 4, 4)]; }].CGImage;
+    changed(UIApplicationWillEnterForegroundNotification);
+    answer(replies.count - 1, @"airpods");
+    changed(UIApplicationWillEnterForegroundNotification);
+    FixtureRoute *split = [FixtureRoute new];
+    split.isSplitRoute = YES;
+    answer(replies.count - 1, split);
+    HARNESS_CHECK([button.symbol isEqual:@"person.2.fill"] && !SGRPlayerLocalProductSymbol());
+    glyph.contents = redrawnContents;
+    postConfiguration(FixtureSession.sharedInstance);
+    drain();
+    HARNESS_CHECK([button.symbol isEqual:@"person.2.fill"] && !SGRPlayerLocalProductSymbol() && !glyph.mask);
+    answer(replies.count - 1, nil);
+    HARNESS_CHECK([button.symbol isEqual:@"person.2.fill"] && !SGRPlayerLocalProductSymbol() && !glyph.mask);
+    glyph.contents = nativeContents;
+    postConfiguration(FixtureSession.sharedInstance);
+    drain();
+    answer(replies.count - 1, @"airpods");
+    checkProduct(button, @"airpods");
+    HARNESS_CHECK(glyph.mask);
+    // The iPhone's speaker route answered while the session plays to Bluetooth is stale (AirPods back from their case,
+    // issue #131): it draws nothing, and the AirPods stay.
+    FixtureRoute *speaker = [FixtureRoute new];
+    speaker.isDeviceSpeakerRoute = YES;
+    answer(replies.count - 1, speaker);
+    checkProduct(button, @"airpods");
+    HARNESS_CHECK(glyph.mask);
 
     entityHandoff(service, ^{
         service.remote = YES;
@@ -309,11 +320,15 @@ static void stableLocalChecks(FixtureService *service, SGRGlyphView *button, CAL
     epoch = SGRAppleProductsEpoch();
     [events aggregator:service didUpdateActiveConnectEntity:service];
     HARNESS_CHECK(SGRAppleProductsEpoch() > epoch);
+    // Another output: the one before keeps its stored product by its UID (issue #131).
+    outputUID = @"renamed";
     outputName = @"Renamed";
     useNewPeripherals();
     changed(AVAudioSessionRouteChangeNotification);
     HARNESS_CHECK(power(CBManagerStatePoweredOn, 1));
     dispatch_block_t lateBLE = deliverProduct(0x201B, NO);
+    // The read outlasts the first sight's neutral glyph (SGRAppleProductHold): the speaker is drawn, and asked again.
+    spin(1.6);
     replies.lastObject(@"airpods");
     epoch = SGRAppleProductsEpoch();
     events.insideUpdate = ^{
@@ -373,6 +388,8 @@ static void configurationHandoffChecks(SGRGlyphView *button) {
         late();
         HARNESS_CHECK(!SGRAppleProductSymbolForUID(@"A"));
         finishWorker();
+        // An output seen for the first time draws the neutral glyph until its read answers or the hold runs out (issue #131).
+        if (outputUID.length) spin(1.6);
         HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol());
         if (!outputUID.length) {
             answer(replies.count - 1, @"airpods");
@@ -383,9 +400,10 @@ static void configurationHandoffChecks(SGRGlyphView *button) {
 }
 
 static void radioStateChecks(SGRGlyphView *button) {
-    outputUID = @"reset";
     for (NSNumber *state in @[@(CBManagerStateResetting), @(CBManagerStateUnknown)]) {
         for (NSNumber *published in @[@NO, @YES]) {
+            // Each pass its own output: a product read before stays stored by its UID (issue #131).
+            outputUID = [NSString stringWithFormat:@"reset %@ %@", state, published];
             changed(AVAudioSessionRouteChangeNotification);
             NSUInteger epoch = SGRAppleProductsEpoch(), starts = centralInits;
             power(CBManagerStateUnknown, 0);
@@ -393,13 +411,17 @@ static void radioStateChecks(SGRGlyphView *button) {
             HARNESS_CHECK(power(CBManagerStatePoweredOn, 1) && starts == centralInits && epoch == SGRAppleProductsEpoch());
             dispatch_block_t old = deliverProduct(0x201B, YES), deadline = radioTimer;
             if (published.boolValue) { old(); checkProduct(button, @"airpods.gen4"); }
+            // Decided before the reset, so a reset that wrongly drops the stored product fails here.
+            NSString *known = published.boolValue ? @"airpods.gen4" : nil;
             power(state.integerValue, 0);
             HARNESS_CHECK(SGRAppleProductsEpoch() > epoch && starts + 1 == centralInits);
-            HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol());
+            // The radio reset drops this epoch's read: a stored product still draws, an output never read the neutral glyph.
+            HARNESS_CHECK(known ? [SGRAppleKnownProductSymbol(outputUID) isEqual:known] : !SGRAppleKnownProductSymbol(outputUID));
+            HARNESS_CHECK([button.symbol isEqual:known ?: @"airplayaudio"] && (known ? [SGRPlayerLocalProductSymbol() isEqual:known] : !SGRPlayerLocalProductSymbol()));
             HARNESS_CHECK(power(CBManagerStatePoweredOn, 1));
             old();
             deadline();
-            HARNESS_CHECK(!SGRPlayerLocalProductSymbol());
+            HARNESS_CHECK(known ? [SGRPlayerLocalProductSymbol() isEqual:known] : !SGRPlayerLocalProductSymbol());
             deliverProduct(0x2002, NO)();
             checkProduct(button, @"airpods");
         }
@@ -413,12 +435,13 @@ static void radioStateChecks(SGRGlyphView *button) {
         NSUInteger starts = centralInits;
         power(terminal.integerValue, 0);
         drain();
-        HARNESS_CHECK(centralInits == starts && [button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol());
+        // Bluetooth no longer answers: nothing is read, but the product read before still draws the AirPods.
+        HARNESS_CHECK(centralInits == starts && [button.symbol isEqual:@"airpods"] && [SGRPlayerLocalProductSymbol() isEqual:@"airpods"]);
         NSUInteger terminalEpoch = SGRAppleProductsEpoch();
         postConfiguration(FixtureSession.sharedInstance);
         drain();
         HARNESS_CHECK(SGRAppleProductsEpoch() == terminalEpoch && centralInits == starts &&
-                      [button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol());
+                      [button.symbol isEqual:@"airpods"] && [SGRPlayerLocalProductSymbol() isEqual:@"airpods"]);
         changed(AVAudioSessionRouteChangeNotification);
         HARNESS_CHECK(centralInits == starts + 1 && power(CBManagerStatePoweredOn, 1));
         deliverProduct(0x201B, NO)();
@@ -430,6 +453,8 @@ static void radioStateChecks(SGRGlyphView *button) {
 
 static void retryChecks(SGRGlyphView *button, UIView *footer, UIViewController *sheet) {
     UIWindow *window = footer.window;
+    // Each case below gets its own output: a product read in one stays stored by its UID (issue #131).
+    outputUID = @"retry";
     changed(AVAudioSessionRouteChangeNotification);
     NSUInteger starts = centralInits;
     radioTimer = nil;
@@ -457,6 +482,7 @@ static void retryChecks(SGRGlyphView *button, UIView *footer, UIViewController *
     power(CBManagerStatePoweredOn, 0);
     HARNESS_CHECK(!radioTimer);
 
+    outputUID = @"retry timeout";
     changed(AVAudioSessionRouteChangeNotification);
     HARNESS_CHECK(power(CBManagerStatePoweredOn, 1));
     radioTimer = nil;
@@ -468,12 +494,14 @@ static void retryChecks(SGRGlyphView *button, UIView *footer, UIViewController *
     deliverProduct(0x2002, NO)();
     checkProduct(button, @"airpods");
 
+    outputUID = @"retry denied";
     changed(AVAudioSessionRouteChangeNotification);
     HARNESS_CHECK(power(CBManagerStatePoweredOn, 1));
     radioTimer = nil;
     failPnPRead([NSError errorWithDomain:CBATTErrorDomain code:CBATTErrorReadNotPermitted userInfo:nil]);
     HARNESS_CHECK(!radioTimer && !SGRPlayerLocalProductSymbol());
 
+    outputUID = @"retry missing";
     changed(AVAudioSessionRouteChangeNotification);
     HARNESS_CHECK(power(CBManagerStatePoweredOn, 1));
     radioTimer = nil;
@@ -486,6 +514,7 @@ static void retryChecks(SGRGlyphView *button, UIView *footer, UIViewController *
     outputName = @"  Café’s Buds\n";
     namePeripherals(@"Cafe\u0301's Buds", @"Café‘s Buds ");
     for (NSNumber *last in @[@0x201C, @0x2002, @0xFFFF]) {
+        outputUID = [NSString stringWithFormat:@"retry %@", last];
         changed(AVAudioSessionRouteChangeNotification);
         power(CBManagerStatePoweredOn, 2);
         deliverProduct(0x201B, NO)();
@@ -508,12 +537,15 @@ static void retryChecks(SGRGlyphView *button, UIView *footer, UIViewController *
     [sheet viewDidDisappear:NO];
     [footer removeFromSuperview];
     HARNESS_CHECK(!SGRPlayerLocalProductSymbol());
+    outputUID = @"retry reopened";
     [window addSubview:footer];
     [sheet viewWillAppear:NO];
     drain();
     HARNESS_CHECK(epoch == SGRAppleProductsEpoch() && power(CBManagerStatePoweredOn, 2));
     deliverProduct(0x201B, NO)();
     deliverProduct(0x2002, NO)();
+    // The read that gave up asks the route again (SGRAppleProductChangedNotification): the answer is to that request.
+    drain();
     answer(replies.count - 1, @"speaker.fill");
     HARNESS_CHECK([button.symbol isEqual:@"speaker.fill"] && !SGRPlayerLocalProductSymbol());
 }
@@ -621,7 +653,12 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     NSUInteger cachedEpoch = SGRAppleProductsEpoch(), starts = centralInits;
     power(CBManagerStatePoweredOff, 1);
     drain();
-    HARNESS_CHECK(SGRAppleProductsEpoch() > cachedEpoch && !SGRAppleProductSymbolForUID(outputUID) && !SGRPlayerLocalProductSymbol());
+    // Bluetooth off reads nothing more, but the product read before still draws the output.
+    HARNESS_CHECK(SGRAppleProductsEpoch() > cachedEpoch && !SGRAppleProductSymbolForUID(outputUID) &&
+                  [SGRPlayerLocalProductSymbol() isEqual:@"airpods.gen4"] && [button.symbol isEqual:@"airpods.gen4"]);
+    SGRAppleProductChoose(outputUID, nil);
+    drain();
+    HARNESS_CHECK(!SGRPlayerLocalProductSymbol());
     // The product gone, Spotify's old glyph stays masked until it draws the next device: a hidden sibling in the same
     // place (original) is not that drawing.
     HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && glyph.mask && centralInits == starts);
@@ -643,9 +680,11 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     deliverProduct(0x2002, NO)();
     drain();
     HARNESS_CHECK([button.symbol isEqual:@"airpods"]);
+    // The successor is another accessory, so another UID (its address): never read, it draws the neutral glyph while read.
+    outputUID = @"same-name successor 2";
     useNewPeripherals();
     changed(AVAudioSessionRouteChangeNotification);
-    HARNESS_CHECK(!SGRAppleProductSymbolForUID(outputUID) && [button.symbol isEqual:@"hifispeaker.fill"]);
+    HARNESS_CHECK(!SGRAppleProductSymbolForUID(outputUID) && [button.symbol isEqual:@"airplayaudio"]);
     power(CBManagerStatePoweredOn, 1);
     deliverProduct(0x2014, NO)();
     drain();
@@ -680,6 +719,8 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
         deliverProduct(0x2002, NO)();
         dispatch_block_t late = deliverProduct(0x2002, YES);
         replies.lastObject([transition isEqual:@"power"] ? @"airpods" : @"headphones");
+        // Decided before the transition, so one that wrongly drops the stored product fails below.
+        NSString *known = SGRAppleKnownProductSymbol(outputUID);
         if ([transition isEqual:@"ingress"]) {
             port = AVAudioSessionPortBuiltInSpeaker;
             dispatch_async(dispatch_get_main_queue(), late);
@@ -703,8 +744,12 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
         NSUInteger retired = centralInits, ended = cancellations;
         if (![transition hasSuffix:@"ingress"]) late();
         finishWorker();
-        if ([transition isEqual:@"power"])
-            HARNESS_CHECK(!SGRPlayerLocalProductSymbol() && [button.symbol isEqual:@"hifispeaker.fill"]);
+        // Bluetooth off reads nothing more, but the product read before still draws the output.
+        if ([transition isEqual:@"power"]) {
+            HARNESS_CHECK(known ? [SGRAppleKnownProductSymbol(outputUID) isEqual:known] : !SGRAppleKnownProductSymbol(outputUID));
+            HARNESS_CHECK([button.symbol isEqual:known ?: @"hifispeaker.fill"] &&
+                          (known ? [SGRPlayerLocalProductSymbol() isEqual:known] : !SGRPlayerLocalProductSymbol()));
+        }
         HARNESS_CHECK(centralInits == retired && cancellations == ended && !SGRAppleProductSymbolForUID(@"A") &&
                       publications == 0 && !SGRAppleProductSymbolForUID(@"B"));
         [footer removeFromSuperview];
@@ -857,7 +902,8 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     [window addSubview:footer];
     UIImageView *source = (id)button.superview;
     source.tintColor = UIColor.whiteColor;
-    HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"]);
+    // Drawn before the route is asked: the Bluetooth output's stored product, not the generic speaker (issue #131).
+    HARNESS_CHECK([button.symbol isEqual:@"airpods"] && [SGRAppleKnownProductSymbol(outputUID) isEqual:@"airpods"]);
     port = AVAudioSessionPortBuiltInSpeaker;
     outputUID = @"phone";
     changed(AVAudioSessionRouteChangeNotification);
@@ -1067,5 +1113,7 @@ static void runChecks(UIWindow *window) {
 }
 @end
 int main(int argc, char **argv) {
+    // Products stored by an earlier run would answer before the reads every check drives.
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:SGRKeyPlayerBluetoothProducts];
     @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass(RouteApp.class)); }
 }
