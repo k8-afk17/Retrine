@@ -327,6 +327,8 @@ static void stableLocalChecks(FixtureService *service, SGRGlyphView *button, CAL
     changed(AVAudioSessionRouteChangeNotification);
     HARNESS_CHECK(power(CBManagerStatePoweredOn, 1));
     dispatch_block_t lateBLE = deliverProduct(0x201B, NO);
+    // The read outlasts the first sight's neutral glyph (SGRAppleProductHold): the speaker is drawn, and asked again.
+    spin(1.6);
     replies.lastObject(@"airpods");
     NSLog(@"[route] before remote button=%@ local=%@", button.symbol, SGRPlayerLocalProductSymbol());
     epoch = SGRAppleProductsEpoch();
