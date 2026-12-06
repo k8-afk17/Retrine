@@ -993,7 +993,9 @@ static void requestRoute(BOOL resolveProduct) {
     ProductSource quickSource = PortSource;
     NSString *specific = resolveProduct ? quickProduct(device, &quickSource) : nil;
     if (!resolveProduct || epoch != sg_sheetSymbolEpoch || !sg_portSymbol || !currentUID ||
-        ![sg_portID isEqual:currentUID] || quickSource > sg_portSource || (sg_portSource == BLESource && quickSource != BLESource)) {
+        ![sg_portID isEqual:currentUID] || quickSource > sg_portSource || (sg_portSource == BLESource && quickSource != BLESource) ||
+        // The first sight's neutral glyph is never kept: past its hold the port's glyph replaces it.
+        [sg_portSymbol isEqual:kConnectSymbol]) {
         sg_portSource = quickSource;
         sg_portSymbol = specific ?: (resolveProduct && holdFirstSight(device) ? kConnectSymbol : portSymbol(port));
     }
