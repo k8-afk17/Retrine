@@ -9,6 +9,9 @@ NSNotificationName const SGRAppleProductResetNotification = @"SGRAppleProductRes
 
 static const NSTimeInterval kReadTimeout = 10;
 static const NSTimeInterval kRetryDelay = 2;
+// How long an output read for the first time keeps the footer off the generic speaker: AirPods 4 answered in 0.3 to 1.8 s
+// on an iPhone 17 Pro, so most first reads land inside it and the speaker is drawn only when no answer comes.
+static const NSTimeInterval kFirstSightHold = 1.5;
 static CBUUID *infoService(void) { return [CBUUID UUIDWithString:@"180A"]; }
 static CBUUID *pnpID(void) { return [CBUUID UUIDWithString:@"2A50"]; }
 
@@ -19,6 +22,9 @@ static CBUUID *pnpID(void) { return [CBUUID UUIDWithString:@"2A50"]; }
 
 static NSString *activeUID, *activeSymbol;
 static NSUInteger activeEpoch;
+static NSTimeInterval activeStart;
+// The active read ended without a product and tries no more: the first sight holds nothing then.
+static BOOL activeEnded;
 static NSUInteger terminalEpoch = NSNotFound;
 static BOOL retrySpent;
 static SGRProductRead *activeRead;
@@ -37,6 +43,45 @@ NSUInteger SGRAppleProductsEpoch(void) {
 
 BOOL SGRAppleProductsTerminal(NSUInteger epoch) {
     return epoch == terminalEpoch;
+}
+
+// Each Bluetooth output's Apple product ID, by its port UID (its address), once read: kept across epochs and launches.
+// The epoch moves on every route notice and Connect provider call, and AirPods with a name that says nothing (renamed)
+// drew the generic speaker for the second each new read takes (issue #131). The UID names one physical accessory, whose
+// model never changes; the ID, not its glyph, is kept, so an iOS that draws a newer glyph uses it. Locked by
+// SGRProductRead.class.
+static NSMutableDictionary<NSString *, NSNumber *> *knownProducts(void) {
+    static NSMutableDictionary *known;
+    if (!known) {
+        known = [NSMutableDictionary dictionary];
+        NSDictionary *stored = [NSUserDefaults.standardUserDefaults dictionaryForKey:SGRKeyPlayerBluetoothProducts];
+        for (id uid in stored) if ([uid isKindOfClass:NSString.class] && [stored[uid] isKindOfClass:NSNumber.class]) known[uid] = stored[uid];
+    }
+    return known;
+}
+
+static NSNumber *knownProduct(NSString *uid) {
+    if (!uid.length) return nil;
+    @synchronized (SGRProductRead.class) {
+        return knownProducts()[uid];
+    }
+}
+
+// On main. nil removes the output's product.
+static void storeProduct(NSString *uid, NSNumber *product) {
+    if (!uid.length) return;
+    @synchronized (SGRProductRead.class) {
+        NSNumber *old = knownProducts()[uid];
+        if (old == product || [old isEqual:product]) return;
+        knownProducts()[uid] = product;
+        [NSUserDefaults.standardUserDefaults setObject:[knownProducts() copy] forKey:SGRKeyPlayerBluetoothProducts];
+    }
+    if (!product) [NSNotificationCenter.defaultCenter postNotificationName:SGRAppleProductChangedNotification object:nil];
+}
+
+NSString *SGRAppleKnownProductSymbol(NSString *uid) {
+    NSNumber *product = knownProduct(uid);
+    return product ? SGRPlayerBluetoothProductSymbol(product.unsignedIntegerValue) : nil;
 }
 
 NSString *SGRAppleProductSymbolForUID(NSString *uid) {
@@ -81,6 +126,9 @@ static NSString *accessoryName(NSString *name) {
     BOOL _started;
     NSMutableArray<CBPeripheral *> *_remaining;
     NSString *_name, *_symbol;
+    // An Apple product a peripheral gave. AirPods' two buds are two peripherals with IDs of their own (AirPods 4: 0x201B
+    // and 0x201C, seen on an iPhone 17 Pro) and the same glyph, checked below: either one stands for the pair.
+    NSNumber *_product;
 }
 
 - (void)startNamed:(NSString *)name {
@@ -118,7 +166,16 @@ static NSString *accessoryName(NSString *name) {
     _remaining = nil;
     _symbol = nil;
     if (!transient || retrySpent || activeEpoch != SGRAppleProductsEpoch() ||
-        CBManager.authorization != CBManagerAuthorizationAllowedAlways) return;
+        CBManager.authorization != CBManagerAuthorizationAllowedAlways) {
+        // The footer drops the first sight's neutral glyph now, not when the hold would have run out.
+        if (self == activeRead && !activeEnded) {
+            activeEnded = YES;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [NSNotificationCenter.defaultCenter postNotificationName:SGRAppleProductChangedNotification object:nil];
+            });
+        }
+        return;
+    }
     retrySpent = YES;
     __weak SGRProductRead *weakSelf = self;
     _retryTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
@@ -144,6 +201,7 @@ static NSString *accessoryName(NSString *name) {
             if (self != activeRead || activeEpoch != SGRAppleProductsEpoch()) return;
             activeSymbol = symbol;
         }
+        if (symbol.length) storeProduct(activeUID, _product);
         if (symbol.length && activeEpoch == SGRAppleProductsEpoch())
             [NSNotificationCenter.defaultCenter postNotificationName:SGRAppleProductChangedNotification object:symbol];
         return;
@@ -229,9 +287,16 @@ static NSString *accessoryName(NSString *name) {
         value.length != 7 || (b[0] != 1 && b[0] != 2)) { [self finishFailedRead:NO]; return; }
     // Empty is an affirmative non-Apple answer; an unrecognized Apple product is inconclusive.
     NSString *symbol = @"";
-    if (b[0] == 1 && (b[1] | b[2] << 8) == 0x004C)
-        symbol = SGRPlayerBluetoothProductSymbol(b[3] | b[4] << 8);
-    if (!symbol.length) { [self finishFailedRead:NO]; return; }
+    if (b[0] == 1 && (b[1] | b[2] << 8) == 0x004C) {
+        _product = @(b[3] | b[4] << 8);
+        symbol = SGRPlayerBluetoothProductSymbol(_product.unsignedIntegerValue);
+    }
+    if (!symbol.length) {
+        // An affirmative non-Apple answer: whatever was stored for this output no longer stands.
+        if (symbol) storeProduct(activeUID, nil);
+        [self finishFailedRead:NO];
+        return;
+    }
     if (_symbol && ![_symbol isEqual:symbol]) {
         [self finishFailedRead:NO];
         [NSNotificationCenter.defaultCenter postNotificationName:SGRAppleProductChangedNotification object:nil];
@@ -263,6 +328,15 @@ void SGRAppleProductsSelect(NSString *name, NSString *uid, NSUInteger epoch, BOO
         NSString *normalized = accessoryName(name);
         if (!normalized.length) return;
         activeRead = [SGRProductRead new];
+        activeStart = NSProcessInfo.processInfo.systemUptime;
+        activeEnded = NO;
         [activeRead startNamed:normalized];
     }
+}
+
+NSTimeInterval SGRAppleProductHold(NSString *uid) {
+    // A read that ended without a product (two answers that disagree, an unknown one) holds nothing more.
+    if (!activeRead || activeSymbol || activeEnded || activeEpoch != SGRAppleProductsEpoch() || ![activeUID isEqual:uid] ||
+        knownProduct(uid)) return 0;
+    return MAX(0, kFirstSightHold - (NSProcessInfo.processInfo.systemUptime - activeStart));
 }

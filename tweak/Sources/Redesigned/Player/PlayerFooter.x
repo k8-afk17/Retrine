@@ -628,11 +628,21 @@ static void setStandInInk(SGRGlyphView *glyph, UIImage *symbol, UIColor *lit) {
     }
 }
 
+// What the footer draws before the route is asked: the player opening after a hidden route check (which clears the
+// port's symbol) drew the generic speaker for a frame (issue #131). A Bluetooth output draws its stored product, or the
+// neutral glyph while it is read for the first time.
+static BOOL bluetoothPort(NSString *port);
+static NSString *restingSymbol(void) {
+    if (!bluetoothPort(sg_portType) || !SGEnabled(SGRKeyPlayerMusicIcons)) return portSymbol(sg_portType);
+    AVAudioSessionPortDescription *device = AVAudioSession.sharedInstance.currentRoute.outputs.firstObject;
+    return (bluetoothPort(device.portType) ? SGRAppleKnownProductSymbol(device.UID) : nil) ?: kConnectSymbol;
+}
+
 static void drawConnect(UIImageView *drawn) {
     SGRGlyphView *glyph = shownStandIn(drawn);
     NSNumber *lit = objc_getAssociatedObject(drawn, &kConnectLitKey);
     if (!glyph || !lit) return;
-    NSString *target = (lit.boolValue ? sg_remoteSymbol : nil) ?: sg_portSymbol ?: portSymbol(sg_portType);
+    NSString *target = (lit.boolValue ? sg_remoteSymbol : nil) ?: sg_portSymbol ?: restingSymbol();
     UIImage *image = SGSymbolImage(target);
     if (!image) {
         target = kConnectSymbol;
@@ -876,7 +886,10 @@ static NSString *deviceSymbol(id active, AVAudioSessionPortDescription *device, 
     NSString *name;
     *source = DirectSource;
     if (active && (name = directSymbol(controller, active))) return name;
-    if (bluetoothPort(device.portType) && (name = SGRAppleProductSymbolForUID(device.UID))) { *source = BLESource; return name; }
+    if (bluetoothPort(device.portType) && (name = SGRAppleProductSymbolForUID(device.UID) ?: SGRAppleKnownProductSymbol(device.UID))) {
+        *source = BLESource;
+        return name;
+    }
     if ((name = outputDevicesSymbol(controller))) { *source = AVOutputSource; return name; }
     id system = sendTo(controller, @"systemRoute", nil);
     if (system && system != active && (name = directSymbol(controller, system))) { *source = SystemRouteSource; return name; }
@@ -896,7 +909,7 @@ static NSString *deviceSymbol(id active, AVAudioSessionPortDescription *device, 
 static NSString *quickProduct(AVAudioSessionPortDescription *device, ProductSource *source) {
     NSString *port = device.portType;
     if ([port isEqual:AVAudioSessionPortBuiltInSpeaker] || [port isEqual:AVAudioSessionPortBuiltInReceiver]) return nil;
-    NSString *name = bluetoothPort(port) ? SGRAppleProductSymbolForUID(device.UID) : nil;
+    NSString *name = bluetoothPort(port) ? SGRAppleProductSymbolForUID(device.UID) ?: SGRAppleKnownProductSymbol(device.UID) : nil;
     if (name) { *source = BLESource; return name; }
     name = nameSymbol(device.portName);
     if (name) *source = NameSource;
@@ -940,6 +953,21 @@ static NSString *sheetProduct(void) {
     return (sg_portSource != PortSource && sg_portSource != RouteKindSource) || carPlayPort(sg_portType) ? sg_portSymbol : nil;
 }
 
+static void requestRoute(BOOL resolveProduct);
+
+// An output read for the first time draws the neutral glyph, not the generic speaker, until the read answers or the hold
+// (SGRAppleProductHold) runs out: then the route is asked again and the speaker drawn if nothing named the device.
+static BOOL holdFirstSight(AVAudioSessionPortDescription *device) {
+    static NSUInteger scheduled;
+    NSTimeInterval hold = bluetoothPort(device.portType) ? SGRAppleProductHold(device.UID) : 0;
+    if (hold <= 0) return NO;
+    NSUInteger ticket = ++scheduled;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(hold * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (ticket == scheduled) requestRoute(YES);
+    });
+    return YES;
+}
+
 static void requestRoute(BOOL resolveProduct) {
     NSUInteger generation = ++sg_routeGeneration;
     NSUInteger epoch = SGRAppleProductsEpoch();
@@ -965,9 +993,13 @@ static void requestRoute(BOOL resolveProduct) {
     ProductSource quickSource = PortSource;
     NSString *specific = resolveProduct ? quickProduct(device, &quickSource) : nil;
     if (!resolveProduct || epoch != sg_sheetSymbolEpoch || !sg_portSymbol || !currentUID ||
-        ![sg_portID isEqual:currentUID] || quickSource > sg_portSource || (sg_portSource == BLESource && quickSource != BLESource)) {
+        ![sg_portID isEqual:currentUID] || quickSource > sg_portSource ||
+        // A fresh read that names another product than the stored one replaces it (issue #131).
+        (sg_portSource == BLESource && (quickSource != BLESource || ![specific isEqual:sg_portSymbol])) ||
+        // The first sight's neutral glyph is never kept: past its hold the port's glyph replaces it.
+        [sg_portSymbol isEqual:kConnectSymbol]) {
         sg_portSource = quickSource;
-        sg_portSymbol = specific ?: portSymbol(port);
+        sg_portSymbol = specific ?: (resolveProduct && holdFirstSight(device) ? kConnectSymbol : portSymbol(port));
     }
     sg_portID = [currentUID copy];
     publishSymbol(sheetProduct(), port, epoch);
@@ -997,6 +1029,11 @@ static void requestRoute(BOOL resolveProduct) {
                 if (SGRConnectIsPlayingRemotely() || SGRRemoteConnectEntity() || generation != sg_routeGeneration ||
                     epoch != SGRAppleProductsEpoch() || (!sg_routeOwner.window && !sg_sheet)) return;
                 if (sg_portSource == RouteKindSource ? !route : (currentUID && source < sg_portSource)) return;
+                // AirPods coming back from their case: the session already plays to Bluetooth while the system still
+                // hands back the iPhone's speaker route, which drew it over the AirPods for 3.5 s on an iPhone 17 Pro
+                // until the next route notice (issue #131). The next notice asks again.
+                if (source == RouteKindSource && !split && bluetoothPort(port)) return;
+                if (source == PortSource && holdFirstSight(device)) return;
                 static NSString *logged;
                 if (![logged isEqual:line]) SGLog(@"redesign player: route %@", logged = line);
                 sg_portSymbol = [name copy];
