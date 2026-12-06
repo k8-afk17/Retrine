@@ -390,6 +390,9 @@ static void configurationHandoffChecks(SGRGlyphView *button) {
         late();
         HARNESS_CHECK(!SGRAppleProductSymbolForUID(@"A"));
         finishWorker();
+        NSLog(@"[route] handoff successor=%@ button=%@", successor, button.symbol);
+        // An output seen for the first time draws the neutral glyph until its read answers or the hold runs out (issue #131).
+        if (outputUID.length) spin(1.6);
         HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol());
         if (!outputUID.length) {
             answer(replies.count - 1, @"airpods");
