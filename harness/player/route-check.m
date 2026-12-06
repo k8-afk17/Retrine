@@ -1067,5 +1067,7 @@ static void runChecks(UIWindow *window) {
 }
 @end
 int main(int argc, char **argv) {
+    // Products stored by an earlier run would answer before the reads every check drives.
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:SGRKeyPlayerBluetoothProducts];
     @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass(RouteApp.class)); }
 }
