@@ -890,7 +890,8 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     [window addSubview:footer];
     UIImageView *source = (id)button.superview;
     source.tintColor = UIColor.whiteColor;
-    NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"]);
+    // Drawn before the route is asked: the Bluetooth output's stored product, not the generic speaker (issue #131).
+    NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:@"airpods"] && [SGRAppleKnownProductSymbol(outputUID) isEqual:@"airpods"]);
     port = AVAudioSessionPortBuiltInSpeaker;
     outputUID = @"phone";
     changed(AVAudioSessionRouteChangeNotification);
