@@ -241,7 +241,7 @@ static void postConfiguration(FixtureSession *previous) {
 }
 
 static void checkProduct(SGRGlyphView *button, NSString *symbol) {
-    HARNESS_CHECK([button.symbol isEqual:symbol] && [SGRPlayerLocalProductSymbol() isEqual:symbol]);
+    NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:symbol] && [SGRPlayerLocalProductSymbol() isEqual:symbol]);
 }
 
 static void stableLocalChecks(FixtureService *service, SGRGlyphView *button, CALayer *glyph) {
@@ -289,13 +289,13 @@ static void stableLocalChecks(FixtureService *service, SGRGlyphView *button, CAL
     FixtureRoute *split = [FixtureRoute new];
     split.isSplitRoute = YES;
     answer(replies.count - 1, split);
-    HARNESS_CHECK([button.symbol isEqual:@"person.2.fill"] && !SGRPlayerLocalProductSymbol());
+    NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:@"person.2.fill"] && !SGRPlayerLocalProductSymbol());
     glyph.contents = redrawnContents;
     postConfiguration(FixtureSession.sharedInstance);
     drain();
-    HARNESS_CHECK([button.symbol isEqual:@"person.2.fill"] && !SGRPlayerLocalProductSymbol() && !glyph.mask);
+    NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:@"person.2.fill"] && !SGRPlayerLocalProductSymbol() && !glyph.mask);
     answer(replies.count - 1, nil);
-    HARNESS_CHECK([button.symbol isEqual:@"person.2.fill"] && !SGRPlayerLocalProductSymbol() && !glyph.mask);
+    NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:@"person.2.fill"] && !SGRPlayerLocalProductSymbol() && !glyph.mask);
     glyph.contents = nativeContents;
     postConfiguration(FixtureSession.sharedInstance);
     drain();
@@ -338,14 +338,14 @@ static void stableLocalChecks(FixtureService *service, SGRGlyphView *button, CAL
         service.missingRemoteEntity = YES;
         finishWorker();
         NSLog(@"[route] remote button=%@ local=%@ uid=%@ known=%@", button.symbol, SGRPlayerLocalProductSymbol(), SGRAppleProductSymbolForUID(outputUID), SGRAppleKnownProductSymbol(outputUID));
-        HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol());
+        NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol());
         __block NSUInteger publications = 0;
         id observer = [nc addObserverForName:SGRAppleProductChangedNotification object:nil queue:nil
                                  usingBlock:^(NSNotification *note) { if (note.object) publications++; }];
         lateBLE();
         [nc removeObserver:observer];
         HARNESS_CHECK(publications == 0);
-        HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol() &&
+        NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol() &&
                       !SGRAppleProductSymbolForUID(outputUID));
         outputName = @"AirPods";
         NSUInteger starts = centralInits, pending = replies.count;
@@ -393,11 +393,11 @@ static void configurationHandoffChecks(SGRGlyphView *button) {
         NSLog(@"[route] handoff successor=%@ button=%@", successor, button.symbol);
         // An output seen for the first time draws the neutral glyph until its read answers or the hold runs out (issue #131).
         if (outputUID.length) spin(1.6);
-        HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol());
+        NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol());
         if (!outputUID.length) {
             answer(replies.count - 1, @"airpods");
             changed(UIApplicationWillEnterForegroundNotification);
-            HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol());
+            NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol());
         }
     }
 }
@@ -415,7 +415,7 @@ static void radioStateChecks(SGRGlyphView *button) {
             if (published.boolValue) { old(); checkProduct(button, @"airpods.gen4"); }
             power(state.integerValue, 0);
             HARNESS_CHECK(SGRAppleProductsEpoch() > epoch && starts + 1 == centralInits);
-            HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol());
+            NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol());
             HARNESS_CHECK(power(CBManagerStatePoweredOn, 1));
             old();
             deadline();
@@ -535,7 +535,7 @@ static void retryChecks(SGRGlyphView *button, UIView *footer, UIViewController *
     deliverProduct(0x201B, NO)();
     deliverProduct(0x2002, NO)();
     answer(replies.count - 1, @"speaker.fill");
-    HARNESS_CHECK([button.symbol isEqual:@"speaker.fill"] && !SGRPlayerLocalProductSymbol());
+    NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:@"speaker.fill"] && !SGRPlayerLocalProductSymbol());
 }
 
 static void productChecks(UIWindow *window, UIView *footer, FixtureService *service, FixtureService *retiredService,
@@ -579,13 +579,13 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     fixturePermission = CBManagerAuthorizationRestricted;
     [sheet viewWillAppear:NO];
     answer(replies.count - 1, @"speaker.fill");
-    HARNESS_CHECK([button.symbol isEqual:@"speaker.fill"] && !SGRPlayerLocalProductSymbol() && glyph.opacity == nativeOpacity);
+    NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:@"speaker.fill"] && !SGRPlayerLocalProductSymbol() && glyph.opacity == nativeOpacity);
     systemOutput = [FixtureRoute new];
     systemOutput.outputDevice = [FixtureRoute new];
     systemOutput.outputDevice.modelID = @"76,8194";
     changed(AVAudioSessionRouteChangeNotification);
     answer(replies.count - 1, [FixtureRoute new]);
-    HARNESS_CHECK([button.symbol isEqual:@"airpods"]);
+    NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:@"airpods"]);
     FixtureRoute *active = [FixtureRoute new];
     active.productIdentifier = @"76,8212";
     changed(AVAudioSessionRouteChangeNotification);
@@ -615,7 +615,7 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     contextOutput = [FixtureRoute new];
     contextOutput.modelID = @"76,8194";
     answer(replies.count - 1, [FixtureRoute new]);
-    HARNESS_CHECK([button.symbol isEqual:@"airpods"]);
+    NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:@"airpods"]);
     power(CBManagerStatePoweredOn, 2);
     deliverProduct(0x201B, NO)();
     HARNESS_CHECK(!SGRAppleProductSymbolForUID(outputUID));
@@ -624,7 +624,7 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     drain();
     HARNESS_CHECK([SGRAppleProductSymbolForUID(outputUID) isEqual:@"airpods.gen4"]);
     answer(replies.count - 1, [FixtureRoute new]);
-    HARNESS_CHECK([button.symbol isEqual:@"airpods.gen4"] && [SGRPlayerLocalProductSymbol() isEqual:@"airpods.gen4"] && glyph.mask);
+    NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:@"airpods.gen4"] && [SGRPlayerLocalProductSymbol() isEqual:@"airpods.gen4"] && glyph.mask);
     contextOutput = nil;
     stableLocalChecks(service, button, glyph);
     configurationHandoffChecks(button);
@@ -644,7 +644,7 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     HARNESS_CHECK(SGRAppleProductsEpoch() > cachedEpoch && !SGRAppleProductSymbolForUID(outputUID) && !SGRPlayerLocalProductSymbol());
     // The product gone, Spotify's old glyph stays masked until it draws the next device: a hidden sibling in the same
     // place (original) is not that drawing.
-    HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && glyph.mask && centralInits == starts);
+    NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && glyph.mask && centralInits == starts);
     CALayer *next = [FixtureImageLayer layer];
     next.frame = glyph.frame;
     next.contents = glyph.contents;
@@ -662,7 +662,7 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     power(CBManagerStatePoweredOn, 1);
     deliverProduct(0x2002, NO)();
     drain();
-    HARNESS_CHECK([button.symbol isEqual:@"airpods"]);
+    NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:@"airpods"]);
     useNewPeripherals();
     changed(AVAudioSessionRouteChangeNotification);
     HARNESS_CHECK(!SGRAppleProductSymbolForUID(outputUID) && [button.symbol isEqual:@"hifispeaker.fill"]);
@@ -877,11 +877,11 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     [window addSubview:footer];
     UIImageView *source = (id)button.superview;
     source.tintColor = UIColor.whiteColor;
-    HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"]);
+    NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"]);
     port = AVAudioSessionPortBuiltInSpeaker;
     outputUID = @"phone";
     changed(AVAudioSessionRouteChangeNotification);
-    HARNESS_CHECK([button.symbol isEqual:@"airplayaudio"]);
+    NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:@"airplayaudio"]);
     [footer removeFromSuperview];
     service.remote = NO;
     port = AVAudioSessionPortBluetoothA2DP;
