@@ -453,6 +453,8 @@ static void radioStateChecks(SGRGlyphView *button) {
 
 static void retryChecks(SGRGlyphView *button, UIView *footer, UIViewController *sheet) {
     UIWindow *window = footer.window;
+    // Each case below gets its own output: a product read in one stays stored by its UID (issue #131).
+    outputUID = @"retry";
     changed(AVAudioSessionRouteChangeNotification);
     NSUInteger starts = centralInits;
     radioTimer = nil;
@@ -480,6 +482,7 @@ static void retryChecks(SGRGlyphView *button, UIView *footer, UIViewController *
     power(CBManagerStatePoweredOn, 0);
     HARNESS_CHECK(!radioTimer);
 
+    outputUID = @"retry timeout";
     changed(AVAudioSessionRouteChangeNotification);
     HARNESS_CHECK(power(CBManagerStatePoweredOn, 1));
     radioTimer = nil;
@@ -491,12 +494,14 @@ static void retryChecks(SGRGlyphView *button, UIView *footer, UIViewController *
     deliverProduct(0x2002, NO)();
     checkProduct(button, @"airpods");
 
+    outputUID = @"retry denied";
     changed(AVAudioSessionRouteChangeNotification);
     HARNESS_CHECK(power(CBManagerStatePoweredOn, 1));
     radioTimer = nil;
     failPnPRead([NSError errorWithDomain:CBATTErrorDomain code:CBATTErrorReadNotPermitted userInfo:nil]);
     HARNESS_CHECK(!radioTimer && !SGRPlayerLocalProductSymbol());
 
+    outputUID = @"retry missing";
     changed(AVAudioSessionRouteChangeNotification);
     HARNESS_CHECK(power(CBManagerStatePoweredOn, 1));
     radioTimer = nil;
@@ -509,6 +514,7 @@ static void retryChecks(SGRGlyphView *button, UIView *footer, UIViewController *
     outputName = @"  Café’s Buds\n";
     namePeripherals(@"Cafe\u0301's Buds", @"Café‘s Buds ");
     for (NSNumber *last in @[@0x201C, @0x2002, @0xFFFF]) {
+        outputUID = [NSString stringWithFormat:@"retry %@", last];
         changed(AVAudioSessionRouteChangeNotification);
         power(CBManagerStatePoweredOn, 2);
         deliverProduct(0x201B, NO)();
@@ -531,6 +537,7 @@ static void retryChecks(SGRGlyphView *button, UIView *footer, UIViewController *
     [sheet viewDidDisappear:NO];
     [footer removeFromSuperview];
     HARNESS_CHECK(!SGRPlayerLocalProductSymbol());
+    outputUID = @"retry reopened";
     [window addSubview:footer];
     [sheet viewWillAppear:NO];
     drain();
