@@ -545,6 +545,8 @@ static void retryChecks(SGRGlyphView *button, UIView *footer, UIViewController *
     HARNESS_CHECK(epoch == SGRAppleProductsEpoch() && power(CBManagerStatePoweredOn, 2));
     deliverProduct(0x201B, NO)();
     deliverProduct(0x2002, NO)();
+    // The read that gave up asks the route again (SGRAppleProductChangedNotification): the answer is to that request.
+    drain();
     answer(replies.count - 1, @"speaker.fill");
     NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:@"speaker.fill"] && !SGRPlayerLocalProductSymbol());
 }
