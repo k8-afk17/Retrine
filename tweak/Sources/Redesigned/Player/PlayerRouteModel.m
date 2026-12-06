@@ -23,6 +23,8 @@ static CBUUID *pnpID(void) { return [CBUUID UUIDWithString:@"2A50"]; }
 static NSString *activeUID, *activeSymbol;
 static NSUInteger activeEpoch;
 static CFAbsoluteTime activeStart;
+// The active read ended without a product and tries no more: the first sight holds nothing then.
+static BOOL activeEnded;
 static NSUInteger terminalEpoch = NSNotFound;
 static BOOL retrySpent;
 static SGRProductRead *activeRead;
@@ -164,7 +166,10 @@ static NSString *accessoryName(NSString *name) {
     _remaining = nil;
     _symbol = nil;
     if (!transient || retrySpent || activeEpoch != SGRAppleProductsEpoch() ||
-        CBManager.authorization != CBManagerAuthorizationAllowedAlways) return;
+        CBManager.authorization != CBManagerAuthorizationAllowedAlways) {
+        if (self == activeRead) activeEnded = YES;
+        return;
+    }
     retrySpent = YES;
     __weak SGRProductRead *weakSelf = self;
     _retryTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
@@ -318,13 +323,14 @@ void SGRAppleProductsSelect(NSString *name, NSString *uid, NSUInteger epoch, BOO
         if (!normalized.length) return;
         activeRead = [SGRProductRead new];
         activeStart = CFAbsoluteTimeGetCurrent();
+        activeEnded = NO;
         [activeRead startNamed:normalized];
     }
 }
 
 NSTimeInterval SGRAppleProductHold(NSString *uid) {
     // A read that ended without a product (two answers that disagree, an unknown one) holds nothing more.
-    if (!activeRead || activeSymbol || activeEpoch != SGRAppleProductsEpoch() || SGRAppleProductsTerminal(activeEpoch) ||
-        ![activeUID isEqual:uid] || knownProduct(uid)) return 0;
+    if (!activeRead || activeSymbol || activeEnded || activeEpoch != SGRAppleProductsEpoch() || ![activeUID isEqual:uid] ||
+        knownProduct(uid)) return 0;
     return MAX(0, kFirstSightHold - (CFAbsoluteTimeGetCurrent() - activeStart));
 }
