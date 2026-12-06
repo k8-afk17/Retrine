@@ -674,9 +674,11 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     deliverProduct(0x2002, NO)();
     drain();
     NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:@"airpods"]);
+    // The successor is another accessory, so another UID (its address): never read, it draws the neutral glyph while read.
+    outputUID = @"same-name successor 2";
     useNewPeripherals();
     changed(AVAudioSessionRouteChangeNotification);
-    HARNESS_CHECK(!SGRAppleProductSymbolForUID(outputUID) && [button.symbol isEqual:@"hifispeaker.fill"]);
+    HARNESS_CHECK(!SGRAppleProductSymbolForUID(outputUID) && [button.symbol isEqual:@"airplayaudio"]);
     power(CBManagerStatePoweredOn, 1);
     deliverProduct(0x2014, NO)();
     drain();
