@@ -628,11 +628,21 @@ static void setStandInInk(SGRGlyphView *glyph, UIImage *symbol, UIColor *lit) {
     }
 }
 
+// What the footer draws before the route is asked: the player opening after a hidden route check (which clears the
+// port's symbol) drew the generic speaker for a frame (issue #131). A Bluetooth output draws its stored product, or the
+// neutral glyph while it is read for the first time.
+static BOOL bluetoothPort(NSString *port);
+static NSString *restingSymbol(void) {
+    if (!bluetoothPort(sg_portType) || !SGEnabled(SGRKeyPlayerMusicIcons)) return portSymbol(sg_portType);
+    AVAudioSessionPortDescription *device = AVAudioSession.sharedInstance.currentRoute.outputs.firstObject;
+    return (bluetoothPort(device.portType) ? SGRAppleKnownProductSymbol(device.UID) : nil) ?: kConnectSymbol;
+}
+
 static void drawConnect(UIImageView *drawn) {
     SGRGlyphView *glyph = shownStandIn(drawn);
     NSNumber *lit = objc_getAssociatedObject(drawn, &kConnectLitKey);
     if (!glyph || !lit) return;
-    NSString *target = (lit.boolValue ? sg_remoteSymbol : nil) ?: sg_portSymbol ?: portSymbol(sg_portType);
+    NSString *target = (lit.boolValue ? sg_remoteSymbol : nil) ?: sg_portSymbol ?: restingSymbol();
     UIImage *image = SGSymbolImage(target);
     if (!image) {
         target = kConnectSymbol;
@@ -679,7 +689,8 @@ static BOOL bluetoothPort(NSString *port) {
 static NSString *portSymbol(NSString *port) {
     if (bluetoothPort(port)) return @"hifispeaker.fill";
     if ([port isEqual:AVAudioSessionPortHeadphones]) return @"headphones";
-    if ([port isEqual:AVAudioSessionPortCarAudio]) return @"car.fill";
+    // CarPlay's own glyph, which the system's route lookup also gives: the quick answer matches it, so a tap shows no car.
+    if ([port isEqual:AVAudioSessionPortCarAudio]) return @"carplay";
     if ([port isEqual:AVAudioSessionPortHDMI] || [port isEqual:AVAudioSessionPortDisplayPort]) return @"tv";
     if ([port isEqual:AVAudioSessionPortUSBAudio] || [port isEqual:AVAudioSessionPortLineOut]) return @"cable.connector";
     return kConnectSymbol;
@@ -705,11 +716,14 @@ static NSString *drawable(NSArray<NSString *> *names) {
     return nil;
 }
 
-// A glyph that names the kind of device, not the generic speaker iOS falls back to.
+// A glyph that names the kind of device, not the generic speaker iOS falls back to. Apple's own devices the Music app's
+// player draws by their model are here too (EarPods, AirPods as a hearing aid, an iPhone, iPad, Mac or Studio Display
+// played to), so the Connect sheet gets them as it gets AirPods.
 static BOOL namesDevice(NSString *name) {
     if (![name isKindOfClass:NSString.class]) return NO;
     NSString *lower = name.lowercaseString;
-    for (NSString *kind in @[@"airpods", @"beats", @"homepod", @"appletv", @"earbuds", @"car", @"tv", @"vision"])
+    for (NSString *kind in @[@"airpods", @"beats", @"homepod", @"appletv", @"earbuds", @"car", @"tv", @"vision", @"earpods",
+                             @"hearingdevice", @"iphone", @"ipad", @"macbook", @"display"])
         if ([lower containsString:kind]) return YES;
     return NO;
 }
@@ -872,7 +886,10 @@ static NSString *deviceSymbol(id active, AVAudioSessionPortDescription *device, 
     NSString *name;
     *source = DirectSource;
     if (active && (name = directSymbol(controller, active))) return name;
-    if (bluetoothPort(device.portType) && (name = SGRAppleProductSymbolForUID(device.UID))) { *source = BLESource; return name; }
+    if (bluetoothPort(device.portType) && (name = SGRAppleProductSymbolForUID(device.UID) ?: SGRAppleKnownProductSymbol(device.UID))) {
+        *source = BLESource;
+        return name;
+    }
     if ((name = outputDevicesSymbol(controller))) { *source = AVOutputSource; return name; }
     id system = sendTo(controller, @"systemRoute", nil);
     if (system && system != active && (name = directSymbol(controller, system))) { *source = SystemRouteSource; return name; }
@@ -892,7 +909,7 @@ static NSString *deviceSymbol(id active, AVAudioSessionPortDescription *device, 
 static NSString *quickProduct(AVAudioSessionPortDescription *device, ProductSource *source) {
     NSString *port = device.portType;
     if ([port isEqual:AVAudioSessionPortBuiltInSpeaker] || [port isEqual:AVAudioSessionPortBuiltInReceiver]) return nil;
-    NSString *name = bluetoothPort(port) ? SGRAppleProductSymbolForUID(device.UID) : nil;
+    NSString *name = bluetoothPort(port) ? SGRAppleProductSymbolForUID(device.UID) ?: SGRAppleKnownProductSymbol(device.UID) : nil;
     if (name) { *source = BLESource; return name; }
     name = nameSymbol(device.portName);
     if (name) *source = NameSource;
@@ -903,8 +920,13 @@ NSString *SGRPlayerLocalProductSymbol(void) {
     return sg_sheetSymbolEpoch == SGRAppleProductsEpoch() ? sg_sheetSymbol : nil;
 }
 
+// CarPlay's glyph goes to the sheet too: Spotify's card draws a car there.
+static BOOL carPlayPort(NSString *port) {
+    return [port isEqual:AVAudioSessionPortCarAudio];
+}
+
 static void publishSymbol(NSString *symbol, NSString *port, NSUInteger epoch) {
-    if ([symbol isEqual:portSymbol(port)] || [symbol isEqual:@"headphones"] || [symbol isEqual:kConnectSymbol] ||
+    if (([symbol isEqual:portSymbol(port)] && !carPlayPort(port)) || [symbol isEqual:@"headphones"] || [symbol isEqual:kConnectSymbol] ||
         [symbol isEqual:@"person.2.fill"]) symbol = nil;
     BOOL sameEpoch = sg_sheetSymbolEpoch == epoch;
     sg_sheetSymbolEpoch = epoch;
@@ -927,7 +949,23 @@ static void stopHiddenProducts(void) {
 }
 
 static NSString *sheetProduct(void) {
-    return sg_portSource != PortSource && sg_portSource != RouteKindSource ? sg_portSymbol : nil;
+    // CarPlay's glyph goes to the sheet too: Spotify's card draws a car there.
+    return (sg_portSource != PortSource && sg_portSource != RouteKindSource) || carPlayPort(sg_portType) ? sg_portSymbol : nil;
+}
+
+static void requestRoute(BOOL resolveProduct);
+
+// An output read for the first time draws the neutral glyph, not the generic speaker, until the read answers or the hold
+// (SGRAppleProductHold) runs out: then the route is asked again and the speaker drawn if nothing named the device.
+static BOOL holdFirstSight(AVAudioSessionPortDescription *device) {
+    static NSUInteger scheduled;
+    NSTimeInterval hold = bluetoothPort(device.portType) ? SGRAppleProductHold(device.UID) : 0;
+    if (hold <= 0) return NO;
+    NSUInteger ticket = ++scheduled;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(hold * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (ticket == scheduled) requestRoute(YES);
+    });
+    return YES;
 }
 
 static void requestRoute(BOOL resolveProduct) {
@@ -957,7 +995,7 @@ static void requestRoute(BOOL resolveProduct) {
     if (!resolveProduct || epoch != sg_sheetSymbolEpoch || !sg_portSymbol || !currentUID ||
         ![sg_portID isEqual:currentUID] || quickSource > sg_portSource || (sg_portSource == BLESource && quickSource != BLESource)) {
         sg_portSource = quickSource;
-        sg_portSymbol = specific ?: portSymbol(port);
+        sg_portSymbol = specific ?: (resolveProduct && holdFirstSight(device) ? kConnectSymbol : portSymbol(port));
     }
     sg_portID = [currentUID copy];
     publishSymbol(sheetProduct(), port, epoch);
@@ -977,13 +1015,21 @@ static void requestRoute(BOOL resolveProduct) {
             if (split || askFlag(route, @"isDeviceSpeakerRoute")) {
                 source = RouteKindSource;
                 name = split ? @"person.2.fill" : portSymbol(port);
-            } else name = deviceSymbol(route, device, &source);
+            }
+            // CarPlay's glyph is its port's: the route's devices sometimes name a Bluetooth speaker for a moment.
+            else if (carPlayPort(port)) name = portSymbol(port);
+            else name = deviceSymbol(route, device, &source);
             NSString *line = [NSString stringWithFormat:@"%@ %@ product %@ -> %@ from %lu", NSStringFromClass([route class]),
                               port, sendTo(route, @"productIdentifier", nil), name, (unsigned long)source];
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (SGRConnectIsPlayingRemotely() || SGRRemoteConnectEntity() || generation != sg_routeGeneration ||
                     epoch != SGRAppleProductsEpoch() || (!sg_routeOwner.window && !sg_sheet)) return;
                 if (sg_portSource == RouteKindSource ? !route : (currentUID && source < sg_portSource)) return;
+                // AirPods coming back from their case: the session already plays to Bluetooth while the system still
+                // hands back the iPhone's speaker route, which drew it over the AirPods for 3.5 s on an iPhone 17 Pro
+                // until the next route notice (issue #131). The next notice asks again.
+                if (source == RouteKindSource && !split && bluetoothPort(port)) return;
+                if (source == PortSource && holdFirstSight(device)) return;
                 static NSString *logged;
                 if (![logged isEqual:line]) SGLog(@"redesign player: route %@", logged = line);
                 sg_portSymbol = [name copy];
