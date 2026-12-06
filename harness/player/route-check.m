@@ -247,6 +247,8 @@ static void checkProduct(SGRGlyphView *button, NSString *symbol) {
 static void stableLocalChecks(FixtureService *service, SGRGlyphView *button, CALayer *glyph) {
     _TtC18Connect_VolumeImpl21AggregatorEventSource *events = [_TtC18Connect_VolumeImpl21AggregatorEventSource new];
     [events aggregator:service didUpdateActiveConnectEntity:service];
+    // A UID never read before: a known one draws its stored product at once, before the name (issue #131).
+    outputUID = @"stable";
     outputName = @"AirPods";
     namePeripherals(outputName, outputName);
     changed(AVAudioSessionRouteChangeNotification);
