@@ -279,31 +279,36 @@ static void stableLocalChecks(FixtureService *service, SGRGlyphView *button, CAL
     checkProduct(button, @"airpods");
     answer(replies.count - 1, [FixtureRoute new]);
     checkProduct(button, @"airpods");
-    for (NSNumber *split in @[@YES, @NO]) {
-        changed(UIApplicationWillEnterForegroundNotification);
-        answer(replies.count - 1, @"airpods");
-        changed(UIApplicationWillEnterForegroundNotification);
-        FixtureRoute *route = [FixtureRoute new];
-        route.isSplitRoute = split.boolValue;
-        route.isDeviceSpeakerRoute = !split.boolValue;
-        answer(replies.count - 1, route);
-        NSString *explicitSymbol = split.boolValue ? @"person.2.fill" : @"hifispeaker.fill";
-#define RDUMP(tag) NSLog(@"[route] loop split=%@ %s button=%@ local=%@ mask=%d", split, tag, button.symbol, SGRPlayerLocalProductSymbol(), glyph.mask != nil)
-        RDUMP("after answer");
-        HARNESS_CHECK([button.symbol isEqual:explicitSymbol] && !SGRPlayerLocalProductSymbol());
-        postConfiguration(FixtureSession.sharedInstance);
-        drain();
-        RDUMP("after config");
-        HARNESS_CHECK([button.symbol isEqual:explicitSymbol] && !SGRPlayerLocalProductSymbol() && !glyph.mask);
-        answer(replies.count - 1, nil);
-        RDUMP("after nil");
-        HARNESS_CHECK([button.symbol isEqual:explicitSymbol] && !SGRPlayerLocalProductSymbol() && !glyph.mask);
-        postConfiguration(FixtureSession.sharedInstance);
-        drain();
-        answer(replies.count - 1, @"airpods");
-        checkProduct(button, @"airpods");
-        HARNESS_CHECK(glyph.mask);
-    }
+    // A shared route: Spotify redraws its card's glyph for it, and only that drops the held mask (kRedrawWait otherwise).
+    id nativeContents = glyph.contents;
+    id redrawnContents = (__bridge id)[[[UIGraphicsImageRenderer alloc] initWithSize:glyph.bounds.size]
+        imageWithActions:^(UIGraphicsImageRendererContext *context) { [context fillRect:CGRectInset(glyph.bounds, 4, 4)]; }].CGImage;
+    changed(UIApplicationWillEnterForegroundNotification);
+    answer(replies.count - 1, @"airpods");
+    changed(UIApplicationWillEnterForegroundNotification);
+    FixtureRoute *split = [FixtureRoute new];
+    split.isSplitRoute = YES;
+    answer(replies.count - 1, split);
+    HARNESS_CHECK([button.symbol isEqual:@"person.2.fill"] && !SGRPlayerLocalProductSymbol());
+    glyph.contents = redrawnContents;
+    postConfiguration(FixtureSession.sharedInstance);
+    drain();
+    HARNESS_CHECK([button.symbol isEqual:@"person.2.fill"] && !SGRPlayerLocalProductSymbol() && !glyph.mask);
+    answer(replies.count - 1, nil);
+    HARNESS_CHECK([button.symbol isEqual:@"person.2.fill"] && !SGRPlayerLocalProductSymbol() && !glyph.mask);
+    glyph.contents = nativeContents;
+    postConfiguration(FixtureSession.sharedInstance);
+    drain();
+    answer(replies.count - 1, @"airpods");
+    checkProduct(button, @"airpods");
+    HARNESS_CHECK(glyph.mask);
+    // The iPhone's speaker route answered while the session plays to Bluetooth is stale (AirPods back from their case,
+    // issue #131): it draws nothing, and the AirPods stay.
+    FixtureRoute *speaker = [FixtureRoute new];
+    speaker.isDeviceSpeakerRoute = YES;
+    answer(replies.count - 1, speaker);
+    checkProduct(button, @"airpods");
+    HARNESS_CHECK(glyph.mask);
 
     entityHandoff(service, ^{
         service.remote = YES;
