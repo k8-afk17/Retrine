@@ -288,11 +288,15 @@ static void stableLocalChecks(FixtureService *service, SGRGlyphView *button, CAL
         route.isDeviceSpeakerRoute = !split.boolValue;
         answer(replies.count - 1, route);
         NSString *explicitSymbol = split.boolValue ? @"person.2.fill" : @"hifispeaker.fill";
+#define RDUMP(tag) NSLog(@"[route] loop split=%@ %s button=%@ local=%@ mask=%d", split, tag, button.symbol, SGRPlayerLocalProductSymbol(), glyph.mask != nil)
+        RDUMP("after answer");
         HARNESS_CHECK([button.symbol isEqual:explicitSymbol] && !SGRPlayerLocalProductSymbol());
         postConfiguration(FixtureSession.sharedInstance);
         drain();
+        RDUMP("after config");
         HARNESS_CHECK([button.symbol isEqual:explicitSymbol] && !SGRPlayerLocalProductSymbol() && !glyph.mask);
         answer(replies.count - 1, nil);
+        RDUMP("after nil");
         HARNESS_CHECK([button.symbol isEqual:explicitSymbol] && !SGRPlayerLocalProductSymbol() && !glyph.mask);
         postConfiguration(FixtureSession.sharedInstance);
         drain();
