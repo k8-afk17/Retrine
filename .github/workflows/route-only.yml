@@ -1,0 +1,41 @@
+name: Route only (check branch, not for merge)
+on:
+  push:
+    branches: [fix131-route-only]
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [head, base]
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Base side checks out ae3c962e's harness and tweak
+        if: matrix.side == 'base'
+        run: git checkout ae3c962e0af9bc4510c4ac0027e87691db79cb36 -- tweak harness scripts
+      - name: Report each checkProduct caller's line
+        run: |
+          python3 - <<'PY'
+          p='harness/player/route-check.m'; s=open(p).read()
+          a='static void checkProduct(SGRGlyphView *button, NSString *symbol) {'
+          if a in s:
+              s=s.replace(a,'#define checkProduct(b, s) do { NSLog(@"[route] checkProduct line %d expects %@ got %@ / %@", __LINE__, s, (b).symbol, SGRPlayerLocalProductSymbol()); checkProductAt(b, s); } while (0)\nstatic void checkProductAt(SGRGlyphView *button, NSString *symbol) {',1)
+              s=s.replace('#define checkProduct','static void checkProductAt(SGRGlyphView *button, NSString *symbol);\n#define checkProduct',1)
+          open(p,'w').write(s)
+          PY
+      - uses: ./.github/actions/setup-theos
+      - name: Run
+        env:
+          THEOS: ${{ github.workspace }}/theos
+        run: |
+          for n in "Player footer route" "Player footer disc" "Player backdrop ink" "Page playing bars" "Local cover election"; do
+            python3 scripts/harness-plan.py run --names "$n" > "out-$RANDOM.log" 2>&1 && echo "PASS $n" || echo "FAIL $n"
+          done | tee summary.txt
+          grep -h "\[route\]\|FAIL" out-*.log | tail -40 || true
