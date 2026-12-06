@@ -22,7 +22,7 @@ static CBUUID *pnpID(void) { return [CBUUID UUIDWithString:@"2A50"]; }
 
 static NSString *activeUID, *activeSymbol;
 static NSUInteger activeEpoch;
-static CFAbsoluteTime activeStart;
+static NSTimeInterval activeStart;
 // The active read ended without a product and tries no more: the first sight holds nothing then.
 static BOOL activeEnded;
 static NSUInteger terminalEpoch = NSNotFound;
@@ -167,7 +167,13 @@ static NSString *accessoryName(NSString *name) {
     _symbol = nil;
     if (!transient || retrySpent || activeEpoch != SGRAppleProductsEpoch() ||
         CBManager.authorization != CBManagerAuthorizationAllowedAlways) {
-        if (self == activeRead) activeEnded = YES;
+        // The footer drops the first sight's neutral glyph now, not when the hold would have run out.
+        if (self == activeRead && !activeEnded) {
+            activeEnded = YES;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [NSNotificationCenter.defaultCenter postNotificationName:SGRAppleProductChangedNotification object:nil];
+            });
+        }
         return;
     }
     retrySpent = YES;
@@ -322,7 +328,7 @@ void SGRAppleProductsSelect(NSString *name, NSString *uid, NSUInteger epoch, BOO
         NSString *normalized = accessoryName(name);
         if (!normalized.length) return;
         activeRead = [SGRProductRead new];
-        activeStart = CFAbsoluteTimeGetCurrent();
+        activeStart = NSProcessInfo.processInfo.systemUptime;
         activeEnded = NO;
         [activeRead startNamed:normalized];
     }
@@ -332,5 +338,5 @@ NSTimeInterval SGRAppleProductHold(NSString *uid) {
     // A read that ended without a product (two answers that disagree, an unknown one) holds nothing more.
     if (!activeRead || activeSymbol || activeEnded || activeEpoch != SGRAppleProductsEpoch() || ![activeUID isEqual:uid] ||
         knownProduct(uid)) return 0;
-    return MAX(0, kFirstSightHold - (CFAbsoluteTimeGetCurrent() - activeStart));
+    return MAX(0, kFirstSightHold - (NSProcessInfo.processInfo.systemUptime - activeStart));
 }
