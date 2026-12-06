@@ -320,6 +320,8 @@ static void stableLocalChecks(FixtureService *service, SGRGlyphView *button, CAL
     epoch = SGRAppleProductsEpoch();
     [events aggregator:service didUpdateActiveConnectEntity:service];
     HARNESS_CHECK(SGRAppleProductsEpoch() > epoch);
+    // Another output: the one before keeps its stored product by its UID (issue #131).
+    outputUID = @"renamed";
     outputName = @"Renamed";
     useNewPeripherals();
     changed(AVAudioSessionRouteChangeNotification);
