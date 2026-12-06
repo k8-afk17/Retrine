@@ -44,6 +44,9 @@ static os_unfair_lock sg_aggregatorLock = OS_UNFAIR_LOCK_INIT;
 static BOOL sg_aggregatorSeen;
 static _Atomic uint64_t sg_providerIngress;
 static uint64_t sg_installedProvider;
+typedef NS_ENUM(NSUInteger, Locality) { Unknown, Local, Remote };
+static Locality sg_locality;
+static uint64_t sg_updateSequence;
 static BOOL sg_capable;
 
 // Runtime encodings may name an object's class; it is still an Objective-C object, not a block.
@@ -87,9 +90,28 @@ static BOOL acceptsObject(id object, Protocol *contract) {
     return NO;
 }
 
-id SGRRemoteConnectEntity(void) {
+static id<SGRConnectAggregator> installedAggregator(void) {
+    os_unfair_lock_lock(&sg_aggregatorLock);
     id<SGRConnectAggregator> aggregator = sg_aggregator;
+    os_unfair_lock_unlock(&sg_aggregatorLock);
+    return aggregator;
+}
+
+BOOL SGRConnectIsPlayingRemotely(void) {
+    return [installedAggregator() isPlayingRemotely];
+}
+
+id SGRRemoteConnectEntity(void) {
+    id<SGRConnectAggregator> aggregator = installedAggregator();
     return [aggregator isPlayingRemotely] ? [aggregator activeConnectEntity] : nil;
+}
+
+static Locality locality(id<SGRConnectAggregator> aggregator, id<SGRConnectEntity> entity) {
+    if ([aggregator isPlayingRemotely]) return Remote;
+    Method method = class_getInstanceMethod(object_getClass(entity), @selector(isSelf));
+    if (!method || !sameSignature(method_getTypeEncoding(method),
+        protocol_getMethodDescription(@protocol(SGRConnectEntity), @selector(isSelf), YES, YES).types)) return Unknown;
+    return [entity isSelf] ? Local : Remote;
 }
 
 static NSString *activeDevice(void) {
@@ -156,15 +178,22 @@ static void provideVolume(id volume) {
 
 static void provideAggregator(id aggregator, uint64_t generation) {
     onMain(^{
+        BOOL valid = !aggregator || matchesContract(object_getClass(aggregator), @protocol(SGRConnectAggregator));
+        os_unfair_lock_lock(&sg_aggregatorLock);
         if (generation < sg_installedProvider) {
+            os_unfair_lock_unlock(&sg_aggregatorLock);
             [NSNotificationCenter.defaultCenter postNotificationName:SGRConnectEntityChanged object:nil];
             return;
         }
         sg_installedProvider = generation;
-        BOOL valid = !aggregator || matchesContract(object_getClass(aggregator), @protocol(SGRConnectAggregator));
-        os_unfair_lock_lock(&sg_aggregatorLock);
         sg_aggregatorSeen = YES;
         sg_aggregator = valid ? aggregator : nil;
+        sg_locality = Unknown;
+        uint64_t sequence = sg_updateSequence;
+        os_unfair_lock_unlock(&sg_aggregatorLock);
+        Locality baseline = valid && aggregator ? locality(aggregator, [aggregator activeConnectEntity]) : Unknown;
+        os_unfair_lock_lock(&sg_aggregatorLock);
+        if (generation == sg_installedProvider && sequence == sg_updateSequence) sg_locality = baseline;
         os_unfair_lock_unlock(&sg_aggregatorLock);
         [NSNotificationCenter.defaultCenter postNotificationName:SGRConnectEntityChanged object:nil];
         if (!sg_capable) return;
@@ -203,13 +232,44 @@ static void provideAggregator(id aggregator, uint64_t generation) {
     os_unfair_lock_lock(&sg_aggregatorLock);
     id installed = sg_aggregator;
     BOOL current = !sg_aggregatorSeen || (installed && installed == aggregator);
-    if (current) SGRAppleProductsInvalidate();
+    uint64_t generation = sg_installedProvider;
+    uint64_t sequence = current ? ++sg_updateSequence : 0;
+    BOOL refresh = current && sg_locality != Local;
+    if (current) sg_locality = Unknown;
+    if (refresh) SGRAppleProductsInvalidate();
     os_unfair_lock_unlock(&sg_aggregatorLock);
+    if (current) {
+        Locality incoming = installed ? locality(aggregator, entity) : Unknown;
+        os_unfair_lock_lock(&sg_aggregatorLock);
+        if (generation == sg_installedProvider && sequence == sg_updateSequence) {
+            sg_locality = incoming;
+            if (!refresh && incoming != Local) {
+                SGRAppleProductsInvalidate();
+                refresh = YES;
+            }
+        }
+        os_unfair_lock_unlock(&sg_aggregatorLock);
+    }
     %orig;
     if (!current) return;
+    Locality after = installed ? locality(aggregator, entity) : Unknown;
+    os_unfair_lock_lock(&sg_aggregatorLock);
+    if (generation == sg_installedProvider && sequence == sg_updateSequence) {
+        sg_locality = after;
+        if (!refresh && after != Local) {
+            SGRAppleProductsInvalidate();
+            refresh = YES;
+        }
+    }
+    os_unfair_lock_unlock(&sg_aggregatorLock);
     onMain(^{
-        [NSNotificationCenter.defaultCenter postNotificationName:SGRConnectEntityChanged object:nil];
-        if (aggregator == sg_aggregator && sg_capable) volumeChanged();
+        os_unfair_lock_lock(&sg_aggregatorLock);
+        BOOL ownsProvider = generation == sg_installedProvider;
+        BOOL ownsVolume = aggregator == sg_aggregator;
+        os_unfair_lock_unlock(&sg_aggregatorLock);
+        if (!ownsProvider) return;
+        if (refresh) [NSNotificationCenter.defaultCenter postNotificationName:SGRConnectEntityChanged object:nil];
+        if (ownsVolume && sg_capable) volumeChanged();
     });
 }
 %end

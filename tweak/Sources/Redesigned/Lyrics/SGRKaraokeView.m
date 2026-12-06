@@ -52,6 +52,7 @@ static const CGFloat kEdgeFade = 0.1;  // the lines fade out over this share at 
 static const CGFloat kBlurAhead = 1, kBlurBehind = 2, kMaxBlur = 4;
 // The (oh, aye) hanging under a line: smaller, a little dimmer, and just clear of it.
 static const CGFloat kBackingScale = 0.62, kBackingAlpha = 0.8, kBackingGap = 4;
+static const NSInteger kBackingRevealLead = 300, kBackingCollapseHold = 500, kBackingFallbackDuration = 1000; // ms
 // The translation and the romanized line of a line being sung, brighter than a line waiting but never
 // as bright as the words.
 static const CGFloat kTranslationLit = 0.6;
@@ -659,6 +660,7 @@ static const CGFloat kPairTighten = 2, kPairGap = 4, kPartGap = 6;
 @property (nonatomic, copy) NSArray<SGKaraokeWord *> *spokenWords;
 @property (nonatomic) CGRect translation;   // CGRectNull without one
 @property (nonatomic) CGFloat backingTop;   // 0 without a backing row
+@property (nonatomic) CGFloat backingRoom;
 @property (nonatomic) CGRect note;           // CGRectNull without one
 @end
 
@@ -1034,7 +1036,8 @@ static SGRKaraokeLayout *layOut(SGKaraokeLine *line, CGFloat width, SGRKaraokeSt
         }
         if (lyrics && right < 0 && line.backing.words.count) {
             layout.backingTop = y + kBackingGap;
-            y = layout.backingTop + layOut(line.backing, width, style.backing, layout.right).height;
+            layout.backingRoom = kBackingGap + layOut(line.backing, width, style.backing, layout.right).height;
+            y += layout.backingRoom;
         }
     }
     layout.spokenWords = spoken;
@@ -1097,7 +1100,8 @@ static BOOL samePresentedLines(NSArray<SGKaraokeLine *> *a, NSArray<SGKaraokeLin
     return YES;
 }
 
-static NSArray<NSNumber *> *topsOf(NSArray<SGKaraokeLine *> *lines, CGFloat width, SGRKaraokeStyle *style, CGFloat gap) {
+static NSArray<NSNumber *> *topsOf(NSArray<SGKaraokeLine *> *lines, CGFloat width, SGRKaraokeStyle *style, CGFloat gap,
+                                   BOOL progressive, NSArray<NSNumber *> **backingRooms) {
     NSMutableDictionary *extras = [NSMutableDictionary dictionary];
     for (SGKaraokeLine *line in lines) {
         for (SGKaraokeLine *run in line.backing ? @[line, line.backing] : @[line]) {
@@ -1108,12 +1112,18 @@ static NSArray<NSNumber *> *topsOf(NSArray<SGKaraokeLine *> *lines, CGFloat widt
     }
     style.extras = extras;
     NSMutableArray<NSNumber *> *tops = [NSMutableArray arrayWithCapacity:lines.count + 1];
+    NSMutableArray<NSNumber *> *rooms = progressive ? [NSMutableArray arrayWithCapacity:lines.count] : nil;
     CGFloat top = 0;
     for (SGKaraokeLine *line in lines) {
         [tops addObject:@(top)];
-        top += layOut(line, width, style, -1).height + gap;
+        SGRKaraokeLayout *layout = layOut(line, width, style, -1);
+        SGKaraokeLine *child = line.backing;
+        CGFloat room = progressive && (child.end > child.start || child.start > 0) ? layout.backingRoom : 0;
+        if (rooms) [rooms addObject:@(room)];
+        top += layout.height - room + gap;
     }
     [tops addObject:@(top)];
+    *backingRooms = rooms;
     return tops;
 }
 
@@ -1265,6 +1275,9 @@ static double secant(SGSweepKnot *knots, NSUInteger i) {
     NSArray<UILabel *> *_furigana;   // the readings over the line's kanji, lit with the line
     NSUInteger _generation;
     SGRKaraokeLineView *_backing;
+    NSArray<UIView *> *_afterBacking;
+    NSString *_withoutBacking, *_withBacking;
+    BOOL _backingCollapsed;
     NSArray<UIAccessibilityCustomAction *> *_meaningActions;   // VoiceOver's Meaning, while the line has one
     // How bright the texts set apart are, waiting and sung, from the style.
     CGFloat _translationDim, _translationLit, _spokenDim, _spokenLit, _noteDim, _noteLit;
@@ -1367,14 +1380,22 @@ static double wholeFrom(SGKaraokeLine *run, BOOL sweepsEstimates) {
                                             sweepsEstimates:sweepsEstimates];
         _backing.alpha = kBackingAlpha;
         _backing.frame = CGRectMake(0, layout.backingTop, width, _backing.bounds.size.height);
+        NSMutableArray *after = [NSMutableArray array];
+        for (UIView *child in self.subviews)
+            if (child.center.y >= layout.backingTop) [after addObject:child];
+        _afterBacking = after;
         [self addSubview:_backing];
     }
     NSMutableArray<NSString *> *asides = [NSMutableArray array];
     if (_translation.text.length) [asides addObject:_translation.text];
     if (_note.text.length) [asides addObject:_note.text];
     if (layout.spokenFrames.count && pronunciation) [asides addObject:SGKaraokeLineText(pronunciation) ?: @""];
-    if (line.backing) [asides addObject:SGKaraokeLineText(line.backing) ?: @""];
+    if (line.backing) {
+        _withoutBacking = [asides componentsJoinedByString:@". "];
+        [asides addObject:SGKaraokeLineText(line.backing) ?: @""];
+    }
     self.accessibilityValue = [asides componentsJoinedByString:@". "];
+    if (line.backing) _withBacking = self.accessibilityValue;
     for (UIView *child in self.subviews) child.accessibilityElementsHidden = YES;
     self.frame = CGRectMake(0, 0, width, layout.height);
 
@@ -1383,6 +1404,24 @@ static double wholeFrom(SGKaraokeLine *run, BOOL sweepsEstimates) {
     self.layer.anchorPoint = CGPointMake(_right ? 1 : 0, 0.5);
     _blurs = blurred;
     return self;
+}
+
+- (CGFloat)backingShiftForReveal:(BOOL)revealed room:(CGFloat)room {
+    return _backingCollapsed == !revealed ? 0 : (revealed ? room : -room);
+}
+
+- (void)setBackingRevealed:(BOOL)revealed room:(CGFloat)room {
+    _backing.accessibilityElementsHidden = !revealed;
+    CGFloat delta = [self backingShiftForReveal:revealed room:room];
+    if (!delta) return;
+    _backingCollapsed = !revealed;
+    CGRect bounds = self.bounds;
+    bounds.size.height += delta;
+    self.bounds = bounds;
+    for (UIView *child in _afterBacking) child.center = CGPointMake(child.center.x, child.center.y + delta);
+    _backing.alpha = revealed ? kBackingAlpha : 0;
+    _backing.transform = revealed ? CGAffineTransformIdentity : CGAffineTransformScale(CGAffineTransformMakeTranslation(0, -kBackingGap), 0.94, 0.94);
+    self.accessibilityValue = revealed ? _withBacking : _withoutBacking;
 }
 
 - (BOOL)accessibilityActivate {
@@ -1526,7 +1565,8 @@ static const NSUInteger kLinesPerFrame = 4;
     if (active) {
         NSMutableArray<SGRKaraokeWordView *> *whole = [NSMutableArray array];
         for (SGRKaraokeWordView *word in _words) {
-            [word.layer removeAllAnimations];
+            // Stop the landing without interrupting the row's spring on the word's position.
+            [word.layer removeAnimationForKey:@"transform"];
             [word.lit.layer removeAllAnimations];
             word.lit.alpha = 1;
             word.lit.hidden = NO;
@@ -1564,7 +1604,7 @@ static const NSUInteger kLinesPerFrame = 4;
 
 - (void)showTime:(double)ms {
     for (SGRKaraokeSweep *sweep in _sweeps) [sweep showTime:ms];
-    [_backing showTime:ms];   // timed on its own, so it lags the line as it is sung
+    if (!_backingCollapsed) [_backing showTime:ms];
 }
 
 - (double)nextMotionAt:(double)ms {
@@ -1573,7 +1613,7 @@ static const NSUInteger kLinesPerFrame = 4;
         next = MIN(next, [sweep nextMotionAt:ms]);
         if (next == ms) return next;
     }
-    return _backing ? MIN(next, [_backing nextMotionAt:ms]) : next;
+    return _backing && !_backingCollapsed ? MIN(next, [_backing nextMotionAt:ms]) : next;
 }
 
 - (void)showPlain {
@@ -1905,6 +1945,9 @@ typedef struct {
     // until it follows the song again (topOfLine:).
     CGFloat _browseAnchor;
     NSInteger _browseBreak;
+    NSIndexSet *_browseRevealed, *_revealedBackings;
+    double _backingFrom, _backingUntil;
+    BOOL _progressiveBacking;
     CADisplayLink *_link;
     NSTimer *_boundaryWake;      // instead of polling when an advancing clock has a known static interval
     NSTimer *_plainRelease;      // the one screen-awake deadline of a stationary sheet
@@ -1916,6 +1959,8 @@ typedef struct {
     NSArray<SGKaraokeLine *> *_reconciled;
     // The song is placed from its lines' heights alone; views exist for the lines in and near sight.
     NSArray<NSNumber *> *_tops;   // where each line starts in the stack
+    NSArray<NSNumber *> *_backingRooms;
+    CGFloat _topsGap;
     CGFloat _stackEnd;            // where the last line's gap ends: the credit's place
     NSMutableDictionary<NSNumber *, SGRKaraokeLineView *> *_shown;   // the views there are, by line
     CGFloat _focusTop;            // the top of the line the stack is arranged around
@@ -1994,6 +2039,7 @@ typedef struct {
     if (!self) return nil;
     self.hidden = YES;
     _focus = _openBreak = -1;
+    _progressiveBacking = SGFlag(SGRKeyLyricsProgressiveBacking, NO);
     _margin = kMargin;
     [self takeLook];
     _shown = [NSMutableDictionary dictionary];
@@ -2308,7 +2354,7 @@ static BOOL cornerControlShown(UIView *view) {
     for (SGRKaraokeLineView *view in _shown.allValues) {
         CALayer *layer = view.layer.presentationLayer ?: view.layer;
         CGRect frame = layer.frame;
-        if (!CGRectContainsPoint(CGRectInset(frame, -_margin, -_lineGap / 2), point)) continue;
+        if (!CGRectContainsPoint(CGRectInset(frame, -_margin, -_topsGap / 2), point)) continue;
         CGFloat away = fabs(CGRectGetMidY(frame) - point.y);
         if (away >= distance) continue;
         nearest = view;
@@ -2485,6 +2531,7 @@ NSString *SGRLyricsShareText(NSString *line, NSString *title, NSString *artist, 
     if (!_browsing) {
         _browseAnchor = [self restingAnchor];
         _browseBreak = _openBreak;
+        _browseRevealed = _revealedBackings;
     }
     _browsing = YES;
     if (self.browsingBegan) self.browsingBegan();
@@ -2541,10 +2588,14 @@ NSString *SGRLyricsShareText(NSString *line, NSString *title, NSString *artist, 
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(followSong) object:nil];
     if (!_browsing || _renderingSuspended) return;
     _browsing = NO;
+    _browseRevealed = nil;
+    _sightArrangement = NSUIntegerMax;
     [UIView animateWithDuration:0.7 delay:0 usingSpringWithDamping:0.9 initialSpringVelocity:0
                         options:UIViewAnimationOptionAllowUserInteraction
                      animations:^{ self->_scroll.contentOffset = CGPointZero; } completion:nil];
-    [self placeLinesAnimated:YES];
+    NSUInteger arrangement = _arrangement;
+    if (_backingRooms) [self arrangeAt:[self clockMs] glide:YES];
+    if (arrangement == _arrangement) [self placeLinesAnimated:YES];
     if (self.browsingEnded) self.browsingEnded();
 }
 
@@ -2558,6 +2609,8 @@ NSString *SGRLyricsShareText(NSString *line, NSString *title, NSString *artist, 
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(followSong) object:nil];
     if (_browsing) {
         _browsing = NO;
+        _browseRevealed = nil;
+        _sightArrangement = NSUIntegerMax;
         [UIView animateWithDuration:0.7 delay:0 usingSpringWithDamping:0.9 initialSpringVelocity:0
                             options:UIViewAnimationOptionAllowUserInteraction
                          animations:^{ self->_scroll.contentOffset = CGPointZero; } completion:nil];
@@ -2852,6 +2905,8 @@ static NSInteger plainRestPosition(SPTPlayerState *state) {
     [self dropLineViews];
     _detachedAnchor = nil;
     _tops = nil;
+    _backingRooms = nil;
+    _revealedBackings = _browseRevealed = nil;
     _build++;
     [self forgetSung];
 }
@@ -2988,11 +3043,13 @@ static NSArray<SGKaraokeLine *> *withoutMade(NSArray<SGKaraokeLine *> *lines) {
     NSArray<SGKaraokeLine *> *lines = layoutSnapshots(_lines);
     CGFloat gap = _lineGap;
     NSUInteger build = _build;
+    BOOL progressive = _progressiveBacking && !_plain;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
-        NSArray<NSNumber *> *tops = topsOf(lines, width, style, gap);
+        NSArray<NSNumber *> *rooms;
+        NSArray<NSNumber *> *tops = topsOf(lines, width, style, gap, progressive, &rooms);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (build != self->_build) return;   // the song or the width moved on meanwhile
-            [self takeTops:tops];
+            [self takeTops:tops rooms:rooms gap:gap];
             [self placeLinesAnimated:NO];
         });
     });
@@ -3022,6 +3079,7 @@ static NSArray<SGKaraokeLine *> *withoutMade(NSArray<SGKaraokeLine *> *lines) {
 // the main thread, as for a new width, but the lines on the page stay until it is in, and then the
 // new ones crossfade over them where they were, so nothing blinks and nothing is lost of the place.
 - (void)restyle {
+    _progressiveBacking = SGFlag(SGRKeyLyricsProgressiveBacking, NO);
     [self queueAutomaticTranslation];
     [self offerExtras];
     if (!_languageReady || !_lines || _builtWidth <= 0) return;
@@ -3033,19 +3091,27 @@ static NSArray<SGKaraokeLine *> *withoutMade(NSArray<SGKaraokeLine *> *lines) {
     NSArray<SGKaraokeLine *> *lines = layoutSnapshots(_lines);
     CGFloat width = [self lineWidth], gap = _lineGap;
     NSUInteger build = ++_build;
+    BOOL progressive = _progressiveBacking && !_plain;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
-        NSArray<NSNumber *> *tops = topsOf(lines, width, style, gap);
+        NSArray<NSNumber *> *rooms;
+        NSArray<NSNumber *> *tops = topsOf(lines, width, style, gap, progressive, &rooms);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (build != self->_build) return;
-            [self showStyle:style tops:tops];
+            [self showStyle:style tops:tops rooms:rooms gap:gap];
         });
     });
 }
 
 // topsOf's answer: the lines' tops, and the stack's end apart from them.
-- (void)takeTops:(NSArray<NSNumber *> *)tops {
+- (void)takeTops:(NSArray<NSNumber *> *)tops rooms:(NSArray<NSNumber *> *)rooms gap:(CGFloat)gap {
+    _topsGap = gap;
     _stackEnd = tops.lastObject.doubleValue;
     _tops = tops.count ? [tops subarrayWithRange:NSMakeRange(0, tops.count - 1)] : tops;
+    BOOL keepBrowse = _browsing && rooms && _backingRooms;
+    _backingRooms = rooms;
+    _backingUntil = -INFINITY;
+    _revealedBackings = rooms ? [self revealedBackingsAt:[self clockMs]] : nil;
+    if (!keepBrowse) _browseRevealed = _browsing ? _revealedBackings : nil;
     if (!_sample && !_plain) {
         NSInteger now = [self positionMs];
         if (now >= 0) {
@@ -3078,7 +3144,7 @@ static NSArray<SGKaraokeLine *> *withoutMade(NSArray<SGKaraokeLine *> *lines) {
     _scroll.contentOffset = CGPointMake(_scroll.contentOffset.x, CGRectGetMinY(line.frame) - y);
 }
 
-- (void)showStyle:(SGRKaraokeStyle *)style tops:(NSArray<NSNumber *> *)tops {
+- (void)showStyle:(SGRKaraokeStyle *)style tops:(NSArray<NSNumber *> *)tops rooms:(NSArray<NSNumber *> *)rooms gap:(CGFloat)gap {
     CGFloat viewportY;
     NSNumber *anchor = [self browseAnchorAt:&viewportY];
     if (!_detached) {
@@ -3090,7 +3156,7 @@ static NSArray<SGKaraokeLine *> *withoutMade(NSArray<SGKaraokeLine *> *lines) {
     for (UIView *view in _shown.allValues) [self letGoOfLineView:(SGRKaraokeLineView *)view];
     [_shown removeAllObjects];
     _style = style;
-    [self takeTops:tops];
+    [self takeTops:tops rooms:rooms gap:gap];
     _sightArrangement = NSUIntegerMax;
     [self placeLinesAnimated:NO];
     if (anchor) [self restoreAnchor:anchor.unsignedIntegerValue viewportY:viewportY];
@@ -3739,6 +3805,46 @@ static char kTranslationCoverContext;
     [self restyle];
 }
 
+- (NSIndexSet *)revealedBackingsAt:(double)ms {
+    if (!_backingRooms || (ms >= _backingFrom && ms < _backingUntil)) return _revealedBackings;
+    _backingFrom = -INFINITY;
+    _backingUntil = INFINITY;
+    NSMutableIndexSet *revealed = [NSMutableIndexSet indexSet];
+    for (NSUInteger i = 0; i < _backingRooms.count; ++i) {
+        if (!_backingRooms[i].doubleValue) continue;
+        SGKaraokeLine *line = _lines[i], *child = line.backing;
+        NSInteger start = child.start - kBackingRevealLead;
+        NSInteger end = (child.end > child.start ? child.end : MAX(line.end, child.start + kBackingFallbackDuration)) + kBackingCollapseHold;
+        if (ms < start) _backingUntil = MIN(_backingUntil, start);
+        else if (ms < end) {
+            [revealed addIndex:i];
+            _backingFrom = MAX(_backingFrom, start);
+            _backingUntil = MIN(_backingUntil, end);
+        } else _backingFrom = MAX(_backingFrom, end);
+    }
+    return revealed;
+}
+
+- (NSIndexSet *)activeBackings {
+    return _browsing ? _browseRevealed : _revealedBackings;
+}
+
+// The sentinel after the last row is the credit's top before its gap.
+- (CGFloat)effectiveTopOfLine:(NSUInteger)index {
+    CGFloat top = index == _tops.count ? _stackEnd : _tops[index].doubleValue;
+    NSIndexSet *active = [self activeBackings];
+    if (active.count) {
+        for (NSUInteger i = active.firstIndex; i < index; i = [active indexGreaterThanIndex:i])
+            top += _backingRooms[i].doubleValue;
+    }
+    return top;
+}
+
+- (CGFloat)heightOfLine:(NSUInteger)index {
+    CGFloat next = index + 1 == _tops.count ? _stackEnd : _tops[index + 1].doubleValue;
+    return next - _tops[index].doubleValue - _topsGap + ([[self activeBackings] containsIndex:index] ? _backingRooms[index].doubleValue : 0);
+}
+
 // Where a line starts on the page, for the stack as it is arranged now: an open break holds the room
 // of one row at the anchor, and the lines from the one after it on are moved down by it.
 //
@@ -3749,12 +3855,12 @@ static char kTranslationCoverContext;
 - (CGFloat)topOfLine:(NSInteger)index {
     CGFloat anchor = _browsing ? _browseAnchor : [self restingAnchor];
     NSInteger openBreak = _browsing ? _browseBreak : _openBreak;
-    CGFloat top = anchor + _tops[index].doubleValue - _focusTop;
+    CGFloat top = anchor + [self effectiveTopOfLine:index] - _focusTop;
     return openBreak >= 0 && index >= openBreak ? top + [self breakRoom] : top;
 }
 
 - (CGFloat)breakRoom {
-    return ceil(_font.lineHeight) + _lineGap;
+    return ceil(_font.lineHeight) + _topsGap;
 }
 
 - (BOOL)isSung:(NSInteger)index {
@@ -3881,7 +3987,7 @@ static char kTranslationCoverContext;
     id focusedElement = UIAccessibilityIsVoiceOverRunning() ? UIAccessibilityFocusedElement(UIAccessibilityNotificationVoiceOverIdentifier) : nil;
     for (NSNumber *key in _shown) {
         NSInteger index = key.integerValue;
-        CGFloat top = [self topOfLine:index], bottom = top + _shown[key].bounds.size.height;
+        CGFloat top = [self topOfLine:index], bottom = top + [self heightOfLine:index];
         // Keep the element VoiceOver is reading even when playback moves it out of sight.
         BOOL focused = focusedElement == _shown[key];
         if (!focused && ![self isSung:index] && (bottom < from - slack || top > to + slack)) [gone addObject:key];
@@ -3903,7 +4009,7 @@ static char kTranslationCoverContext;
     while (left >= 0 || right < count) {
         CGFloat l = left >= 0 ? [self topOfLine:left] : -INFINITY;
         CGFloat r = right < count ? [self topOfLine:right] : INFINITY;
-        if (left >= 0 && (left + 1 < count ? [self topOfLine:left + 1] - _lineGap : l + height) < from) {
+        if (left >= 0 && l + [self heightOfLine:left] < from) {
             left = -1;
             l = -INFINITY;
         }
@@ -3926,7 +4032,10 @@ static char kTranslationCoverContext;
     CGFloat height = self.bounds.size.height;
     NSInteger distance = [self distanceOf:index], below = index - _focus;
     CGFloat left = view.right ? _builtWidth - _margin - view.bounds.size.width : _margin;
-    CGRect frame = CGRectMake(left, [self topOfLine:index], view.bounds.size.width, view.bounds.size.height);
+    CGFloat room = _backingRooms[index].doubleValue;
+    BOOL revealed = [[self activeBackings] containsIndex:index];
+    CGFloat rowHeight = view.bounds.size.height + [view backingShiftForReveal:revealed room:room];
+    CGRect frame = CGRectMake(left, [self topOfLine:index], view.bounds.size.width, rowHeight);
     CGPoint center = CGPointMake(view.right ? CGRectGetMaxX(frame) : _margin, CGRectGetMidY(frame));
     CGFloat scale = distance == 0 ? 1 : kDimScale;
     CGAffineTransform transform = CGAffineTransformMakeScale(scale, scale);
@@ -3934,18 +4043,19 @@ static char kTranslationCoverContext;
     view.blur = _browsing ? 0 : MIN(_maxBlur, steps * _blurScale);
     BOOL near = CGRectIntersectsRect(CGRectInset(self.bounds, 0, -height / 2), frame)
              || CGRectIntersectsRect(CGRectInset(self.bounds, 0, -height / 2), view.frame);
-    if (!animated || !near) {
+    void (^place)(void) = ^{
+        if (room) [view setBackingRevealed:revealed room:room];
         view.center = center;
         view.transform = transform;
+    };
+    if (!animated || !near) {
+        place();
         return;
     }
     NSTimeInterval delay = below > 0 ? MIN(0.3, below * 0.04) : 0;
     [UIView animateWithDuration:0.7 delay:delay usingSpringWithDamping:0.86 initialSpringVelocity:0
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                     animations:^{
-        view.center = center;
-        view.transform = transform;
-    } completion:nil];
+                     animations:place completion:nil];
 }
 
 // The sung line rests at the anchor and the rest stack around it; lines below it follow a beat
@@ -3959,7 +4069,7 @@ static char kTranslationCoverContext;
         [self updateScrollExtent];
         return;
     }
-    _focusTop = _tops[(NSUInteger)MAX(_focus, 0)].doubleValue;
+    _focusTop = [self effectiveTopOfLine:(NSUInteger)MAX(_focus, 0)];
     [self showLinesInSight];
     for (NSNumber *key in _shown) [self placeLine:_shown[key] at:key.integerValue animated:animated];
     [self placeBreak];
@@ -3972,11 +4082,11 @@ static char kTranslationCoverContext;
     CGFloat height = self.bounds.size.height;
     CGFloat anchor = _browsing ? _browseAnchor : [self restingAnchor];
     NSInteger openBreak = _browsing ? _browseBreak : _openBreak;
-    CGFloat bottom = anchor + _stackEnd - _focusTop + (openBreak >= 0 ? [self breakRoom] : 0);
+    CGFloat bottom = anchor + [self effectiveTopOfLine:_tops.count] - _focusTop + (openBreak >= 0 ? [self breakRoom] : 0);
     if (_credit.text.length) bottom = MAX(bottom, CGRectGetMaxY(_credit.frame));
     // The third mask stop is the last fully opaque point, before the fade and bottom controls.
     CGFloat visibleBottom = height * [_fade.locations[2] doubleValue];
-    CGFloat lastTop = _tops.lastObject.doubleValue + (openBreak >= 0 ? [self breakRoom] : 0);
+    CGFloat lastTop = [self effectiveTopOfLine:_tops.count - 1] + (openBreak >= 0 ? [self breakRoom] : 0);
     _scroll.contentInset = UIEdgeInsetsMake(_focusTop, 0, MAX(MAX(0, lastTop - _focusTop), bottom - visibleBottom), 0);
 }
 
@@ -3988,7 +4098,7 @@ static char kTranslationCoverContext;
     NSInteger openBreak = _browsing ? _browseBreak : _openBreak;
     CGFloat width = MAX(self.bounds.size.width - 2 * _margin, 0);
     CGSize size = [_credit sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)];
-    CGFloat top = anchor + _stackEnd - _focusTop + (openBreak >= 0 ? [self breakRoom] : 0) + kCreditGap;
+    CGFloat top = anchor + [self effectiveTopOfLine:_tops.count] - _focusTop + (openBreak >= 0 ? [self breakRoom] : 0) + kCreditGap;
     CGRect frame = CGRectMake(_margin, top, MIN(ceil(size.width), width), ceil(size.height));
     if (CGRectEqualToRect(_credit.frame, frame)) return;
     if (!animated || _credit.hidden) {
@@ -4075,6 +4185,13 @@ static NSString *breakName(NSInteger line, NSArray<SGKaraokeLine *> *lines) {
     }
 }
 
+static SPTPlayerState *lyricsPlayerState(void) {
+    SPTPlayerState *state = SGPlayerState();
+    if (state) return state;
+    id player = SGKaraokePlayer();
+    return [player respondsToSelector:@selector(state)] ? [(id<SPTPlayer>)player state] : nil;
+}
+
 // The player's position run on by the frame times the display will show and eased toward each new
 // reading, so the sweep follows neither the callback's jitter nor the small jumps of the core's
 // corrections. A seek or a new track is too far off to ease and is taken at once.
@@ -4092,15 +4209,17 @@ static NSString *breakName(NSInteger line, NSArray<SGKaraokeLine *> *lines) {
         }
         _seekAt = 0;
     }
-    BOOL running = raw != _reported;   // a paused player reports the same position every frame
+    BOOL paused = _backingRooms != nil && !_sample && lyricsPlayerState().isPaused;
+    BOOL running = !paused && raw != _reported;
     if (running) {
         _stillSince = 0;
     }
-    else if (!_stillSince) _stillSince = shown;
+    else if (!_stillSince || raw != _reported) _stillSince = shown;
     double reported = raw + (running ? (shown - CACurrentMediaTime()) * 1000 : 0);
     double predicted = _clock + (running ? (shown - _clockTime) * 1000 : 0);
     double error = reported - predicted;
-    _clock = raw < 0 || fabs(error) > kClockSnapMs ? reported : predicted + error * kClockPull;
+    // Easing toward a stationary scrub exactly on a cue could leave it just short of the boundary forever.
+    _clock = paused || raw < 0 || fabs(error) > kClockSnapMs || (_backingRooms && !running) ? reported : predicted + error * kClockPull;
     _reported = raw;
     _clockTime = shown;
     return _clock;
@@ -4114,11 +4233,7 @@ static NSString *breakName(NSInteger line, NSArray<SGKaraokeLine *> *lines) {
 
 - (void)plainAwake {
     if (_sample || !_link) return;
-    SPTPlayerState *state = SGPlayerState();
-    if (!state) {
-        id player = SGKaraokePlayer();
-        if ([player respondsToSelector:@selector(state)]) state = [(id<SPTPlayer>)player state];
-    }
+    SPTPlayerState *state = lyricsPlayerState();
     CFTimeInterval now = CACurrentMediaTime();
     CFTimeInterval previousPause = _stillSince;
     NSInteger rest = plainRestPosition(state);
@@ -4261,6 +4376,7 @@ static NSString *breakName(NSInteger line, NSArray<SGKaraokeLine *> *lines) {
     if (!_sample && (SGPlayerState().playbackSpeed != 1 || SGSingOn() || SGSingHeldLead() > 0)) return;
     if (fabs(now - (_reported + (frame - CACurrentMediaTime()) * 1000)) > 2) return;
     next = MIN(next, _boundaries[_cursor + 1].ms);
+    if (_backingRooms) next = MIN(next, _backingUntil);
     SGRKaraokeBreak b = _breaks[_boundaries[_cursor].last + 1];
     if (b.end > b.start && b.start > now) next = MIN(next, b.start);
     double collapse = b.end - kBreakCollapse * 1000;
@@ -4289,7 +4405,10 @@ static NSString *breakName(NSInteger line, NSArray<SGKaraokeLine *> *lines) {
 - (void)arrangeAt:(double)now glide:(BOOL)glide {
     NSInteger sung[kMostSung], focus, openBreak;
     NSUInteger count = [self sungAt:now into:sung focus:&focus openBreak:&openBreak];
-    if (focus != _focus || openBreak != _openBreak || count != _sungCount || memcmp(sung, _sung, count * sizeof(NSInteger))) {
+    NSIndexSet *revealed = [self revealedBackingsAt:now];
+    BOOL backingChanged = revealed != _revealedBackings && ![revealed isEqualToIndexSet:_revealedBackings];
+    _revealedBackings = revealed;
+    if (backingChanged || focus != _focus || openBreak != _openBreak || count != _sungCount || memcmp(sung, _sung, count * sizeof(NSInteger))) {
         // Lines sung out go back to dim, lines coming in light up, the ones sung throughout carry on.
         for (NSUInteger i = 0; i < _sungCount; i++) {
             BOOL still = NO;

@@ -32,6 +32,7 @@
 #import "NowPlayingBar.h"
 #import "Redesigned/Kit/SGRAnimatedCovers.h"
 #import "Redesigned/Navbar/Navbar.h"
+#import "Redesigned/Navbar/TabBarLegacy.h"
 #import "Redesigned/Kit/SGRAccent.h"
 #import "Redesigned/Kit/SGRRestyle.h"
 #import "Redesigned/Player/Player.h"
@@ -57,7 +58,7 @@ static const CGFloat kCardArtworkMax = 48, kCapsuleArtworkMax = 64;
 static char kGlassKey, kStripGlassKey, kDimKey, kRoundedKey;
 static __weak UIView *sg_card;
 static CGRect sg_stripFrame;
-static __weak UIVisualEffectView *sg_cardGlass;
+static __weak UIView *sg_cardGlass;
 static __weak UIView *sg_cardArtwork;
 // The view a music video plays in, masked to the cover's shape in its middle with these corners (maskVideoCover).
 static __weak UIView *sg_videoCover;
@@ -78,7 +79,7 @@ static BOOL sg_cardPressed;
 
 static void pressCard(BOOL pressed, BOOL animated) {
     UIView *host = sg_container.viewIfLoaded;
-    UIVisualEffectView *glass = sg_cardGlass;
+    UIView *glass = sg_cardGlass;
     if (!host) return;
     sg_cardPressed = pressed;
     CATransform3D sink = CATransform3DIdentity;
@@ -123,7 +124,7 @@ static void watchCard(UIView *host, CGRect card, CGFloat radius) {
         __weak UIView *weakHost = host;
         SGRPressWatch(host, SGRPressKindScrolling, ^BOOL(UITouch *touch) {
             UIView *view = weakHost;
-            UIVisualEffectView *glass = sg_cardGlass;
+            UIView *glass = sg_cardGlass;
             if (!view || glass.superview != view || !glass.window) return NO;
             return CGRectContainsPoint(glass.frame, [touch locationInView:view]) && !SGRPressOnSmallControl(touch, view);
         }, ^(BOOL pressed, BOOL tapped) {
@@ -140,10 +141,27 @@ static void watchCard(UIView *host, CGRect card, CGFloat radius) {
 
 CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius) {
     settleCard();
-    UIVisualEffectView *glass = sg_cardGlass;
+    UIView *glass = sg_cardGlass;
     if (!glass.superview || !glass.window || !host) return CGRectNull;
-    if (radius) *radius = sg_capsule ? glass.bounds.size.height / 2 : MIN(kCardRadius, glass.bounds.size.height / 2);
+    if (radius) *radius = sg_capsule || (SGBelowiOS26() && sg_inline) ? glass.bounds.size.height / 2 : MIN(kCardRadius, glass.bounds.size.height / 2);
     return [host convertRect:glass.bounds fromView:glass];
+}
+
+CGRect SGRLegacyNowPlayingTouchRect(UIView *host) {
+    return sg_cardGlass.window && sg_cardGlass.window == host.window ? [host convertRect:sg_cardGlass.bounds fromView:sg_cardGlass] : CGRectNull;
+}
+
+UIView *SGRInlineGlassSource(CGFloat *shift) {
+    if (!SGBelowiOS26() || !sg_inline.window || !sg_cardGlass.window) return nil;
+    if (shift) *shift = sg_inline.transform.ty;
+    return sg_cardGlass;
+}
+
+void SGRRestoreInlineGlass(void) {
+    if (!sg_inline.window) return;
+    sg_cardGlass.hidden = NO;
+    sg_cardGlass.alpha = 1;
+    [sg_container.viewIfLoaded setNeedsLayout];
 }
 
 // The square in the middle of `video`'s bounds, the cover's side.
@@ -386,23 +404,26 @@ static void restyleCardContent(UIView *card) {
 // the card's settled frame and the strip's height, not from the strip's frame: Spotify animates the strip
 // in, and a pane taken from it mid-way sat about 12pt off and cut its ⋯ button. The glass comes in and goes
 // by its effect, never by alpha (SGRGlass.h).
+static BOOL paneShown(UIView *pane) {
+    return [pane isKindOfClass:UIVisualEffectView.class] && ![pane conformsToProtocol:@protocol(SGAdaptiveGlass)] ? ((UIVisualEffectView *)pane).effect != nil : pane.alpha > 0;
+}
 static void placeStripGlass(UIView *host, UIView *strip, CGRect card, BOOL above) {
-    UIVisualEffectView *pane = objc_getAssociatedObject(host, &kStripGlassKey);
+    UIView *pane = objc_getAssociatedObject(host, &kStripGlassKey);
     if (!strip) {
-        if (pane.effect) SGRAnimate(SGRMotionExit, ^{ SGRShowGlass(pane, NO); }, nil);
+        if (paneShown(pane)) SGRAnimate(SGRMotionExit, ^{ SGRShowGlass(pane, NO); }, nil);
         return;
     }
     BOOL made = pane != nil;
     pane = SGGlassFor(host, &kStripGlassKey);
     if (!made) {
-        pane.effect = nil;
+        SGRShowGlass(pane, NO);
         pane.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     }
     CGFloat height = strip.bounds.size.height;
     CGRect frame = CGRectMake(card.origin.x, above ? CGRectGetMinY(card) - height : CGRectGetMaxY(card), card.size.width, height);
     pane.frame = CGRectInset(frame, 0, kStripInset);
     SGShapeGlass(pane, MIN(kCardRadius, pane.bounds.size.height / 2), NO);
-    if (!pane.effect) SGRAnimate(SGRMotionRespond, ^{ SGRShowGlass(pane, YES); }, nil);
+    if (!paneShown(pane)) SGRAnimate(SGRMotionRespond, ^{ SGRShowGlass(pane, YES); }, nil);
 }
 
 // The bar's left and right edges in its superview, set through the constants of the constraints that hold
@@ -942,7 +963,7 @@ static BOOL widenCapsule(UIView *bar) {
 // Grown past its page's bounds, the capsule takes the touches there through the page's hit test: the glass's frame in
 // `page`, or CGRectNull when the card is not a capsule.
 static CGRect capsuleIn(UIView *page) {
-    UIVisualEffectView *glass = sg_cardGlass;
+    UIView *glass = sg_cardGlass;
     if (!sg_capsule || !glass.window || ![glass isDescendantOfView:page]) return CGRectNull;
     return [page convertRect:glass.bounds fromView:glass];
 }
@@ -1304,7 +1325,7 @@ BOOL SGRBarInSheet(UIView *view) {
 
 static void styleNowPlayingBar(UIViewController *container) {
     if (container.isViewLoaded && SGRBarInSheet(container.view)) {
-        UIVisualEffectView *pane = objc_getAssociatedObject(container.view, &kGlassKey);
+        UIView *pane = objc_getAssociatedObject(container.view, &kGlassKey);
         if (pane) [pane removeFromSuperview];
         return;
     }
@@ -1317,7 +1338,7 @@ static void styleNowPlayingBar(UIViewController *container) {
     // What is painted now, before it goes clear; SGRRepaint.x adds what Spotify paints later. Its size is
     // judged when the card is chosen: in a Jam the card can still be unsized here (harness/tabbar).
     SGForEachView(bar, ^(UIView *v) {
-        if (![v isKindOfClass:UIVisualEffectView.class] && !SGKeepsColor(v) && SGIsVisibleColor(v.layer.backgroundColor)) [sgr_nowPlayingPainted addObject:v];
+        if (!SGKeepsColor(v) && SGIsVisibleColor(v.layer.backgroundColor) && !SGIsGlassPane(v)) [sgr_nowPlayingPainted addObject:v];
     });
     // The card stays while it still holds the track with no strip in it, whatever Spotify paints after.
     UIView *marker = trackMarker(bar);
@@ -1363,21 +1384,23 @@ static void styleNowPlayingBar(UIViewController *container) {
     frame.size.height = MIN(frame.size.height, 80);
     if (frame.size.height < 30 || frame.size.width < 100) return;
 
-    CGFloat radius = capsule ? frame.size.height / 2 : MIN(kCardRadius, frame.size.height / 2);
+    BOOL roundCard = capsule || (SGBelowiOS26() && sg_inline);
+    CGFloat radius = roundCard ? frame.size.height / 2 : MIN(kCardRadius, frame.size.height / 2);
     if (card) {
         roundView(card, radius);
         restyleCardContent(card);
     }
 
     BOOL made = objc_getAssociatedObject(container.view, &kGlassKey) != nil;
-    UIVisualEffectView *glass = SGGlassFor(container.view, &kGlassKey);
-    if (!made) glass.effect = SGRGlassEffect();
+    UIView *glass = SGGlassFor(container.view, &kGlassKey);
+    if (!made && [glass isKindOfClass:UIVisualEffectView.class] && !SGBelowiOS26()) ((UIVisualEffectView *)glass).effect = SGRGlassEffect();
     // Dark whatever the system is set to: the bar is outside the navigation stacks Spotify makes dark, and
     // took the system's light glass on a phone in light mode (TabBar.x).
     if (glass.overrideUserInterfaceStyle != UIUserInterfaceStyleDark) glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     sg_cardGlass = glass;
     glass.frame = frame;
-    SGShapeGlass(glass, radius, capsule);
+    SGShapeGlass(glass, radius, roundCard);
+    SGRDarkenLegacyBarGlass(glass);
     placeStripGlass(container.view, strip, frame, stripAbove);
     watchCard(container.view, frame, radius);
 

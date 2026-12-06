@@ -19,6 +19,7 @@
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Search.h"
+#import "Redesigned/Kit/SGRPass.h"
 
 // Layout passes without the header before that is logged.
 static const NSUInteger kMissesLogged = 60;
@@ -53,7 +54,7 @@ static BOOL findParts(UIView *view) {
         if ([sub isKindOfClass:UICollectionView.class] && [sub.accessibilityIdentifier isEqualToString:SGRSearchListIdentifier]) {
             sg_list = (UICollectionView *)sub;
         }
-        UIView *scrim = SGRChildNamed(sub, @"GradientView");
+        UIView *scrim = SGRChildOfClass(sub, NSClassFromString(@"_TtCO22Reprise_LiquidGlassKit11LiquidGlass12GradientView"));
         if (scrim) sg_scrim = scrim;
     }
     UIView *row = findOutsideList(view, @"SearchToolBar.Header");
@@ -75,7 +76,7 @@ static NSString *titleText(UIStackView *row) {
     for (UIView *sub in label.subviews) {
         if ([sub isKindOfClass:UILabel.class] && ((UILabel *)sub).text.length) return ((UILabel *)sub).text;
     }
-    return @"Search";
+    return SGL(@"settings.search_tab.title", @"Search");
 }
 
 // The capsule's glass takes no alpha (SGRGlass.h), and Spotify fades the row it stands in as the page scrolls: its
@@ -129,6 +130,18 @@ static void layoutHeader(UIStackView *row) {
     }
     [row layoutIfNeeded];
     BOOL codes = placeCamera(camera, face);
+    if (SGBelowiOS26() && face) {
+        static char faceGlass;
+        if (!codes) SGRGlassInside(face, &faceGlass, SGRGlassCircleSize);
+        else {
+            UIView *standalone = objc_getAssociatedObject(face, &faceGlass);
+            if (standalone) {
+                SGGlassDetachTouch(standalone);
+                [standalone removeFromSuperview];
+                objc_setAssociatedObject(face, &faceGlass, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
+    }
     UIView *pane = SGRGlassGroupPill(row, codes ? @[camera, face] : @[], &kGroupKey, kGroupHeight, kGroupPad);
     followFade(row, pane);
 
@@ -160,6 +173,16 @@ static void layoutHeader(UIStackView *row) {
     UIView *view = ((UIViewController *)self).viewIfLoaded;
     if (!view || !findParts(view)) return;
     layoutHeader(sg_row);
+    if (SGBelowiOS26()) {
+        UIView *block = sg_row;
+        while (block && block.superview != view) block = block.superview;
+        if (block != sg_row) SGRHoldClear(block);
+        for (UIView *sub in view.subviews) {
+            if ([sub isMemberOfClass:UIView.class] && !sub.subviews.count && CGRectGetMinY(sub.frame) == 0 &&
+                sub.bounds.size.width == view.bounds.size.width && sub.bounds.size.height <= view.safeAreaInsets.top)
+                SGRHoldClear(sub);
+        }
+    }
     SGRSearchCloseGap(sg_list);
 }
 

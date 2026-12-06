@@ -46,10 +46,11 @@ static void scrolled(UIScrollView *scrollView) {
     if (scrollView.isTracking) sg_waitForTouch = NO;
     UIEdgeInsets inset = scrollView.adjustedContentInset;
     CGFloat top = -inset.top, bottom = scrollView.contentSize.height + inset.bottom - scrollView.bounds.size.height;
-    BOOL minimized = SGRMinimizeStep(&sg_track, offset, top, bottom);
+    BOOL legacy = SGBelowiOS26();
+    BOOL minimized = SGRMinimizeStepEx(&sg_track, offset, top, bottom, !legacy || SGHidden(SGRKeyNavbarExpandOnScrollUp));
     if (minimized == SGRTabBarMinimized() || (minimized && !SGEnabled(SGRKeyNavbarMinimize))) return;
     if (minimized && sg_waitForTouch) return;
-    SGRSetTabBarMinimized(minimized, YES);
+    SGRSetTabBarMinimized(minimized, !legacy || !SGRLegacyNowPlayingHeld());
 }
 
 // Moving a wrapper mid-fling does not send didMoveToSuperview to its scroll view.
@@ -93,5 +94,7 @@ static void scrolled(UIScrollView *scrollView) {
     if (!sg_containerClass) return;
     %init;
     [NSNotificationCenter.defaultCenter addObserverForName:SGPlayerTransitionNotification object:nil queue:nil
-                                                usingBlock:^(NSNotification *note) { SGRSetTabBarMinimized(NO, NO); }];
+                                                usingBlock:^(NSNotification *note) {
+        if (!SGBelowiOS26()) SGRSetTabBarMinimized(NO, NO);
+    }];
 }

@@ -66,7 +66,7 @@ static UIView *cellAround(UIView *view) {
     objc_setAssociatedObject(cell, &kCardKey, self, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     sg_lyricsCardRoot = cell;
     SGStripPlayerSurface(cell, paint);
-    UIVisualEffectView *glass = SGGlassFor(cell, &kCardGlassKey);
+    UIView *glass = SGGlassFor(cell, &kCardGlassKey);
     // Dark whatever the system is set to, as the player's header panes are (Player.x): light glass under
     // white lyrics otherwise, on a phone in light mode.
     if (glass.overrideUserInterfaceStyle != UIUserInterfaceStyleDark) glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;

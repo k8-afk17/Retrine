@@ -8,7 +8,9 @@
 #import "SGRRefinements.h"
 #import "SGRTokens.h"
 
-static char kPlateKey, kImageObserverKey, kLayoutObserverKey, kHeldAlphaKey, kTextObserverKey;
+#import "SGRHeldAlpha.h"
+
+static char kPlateKey, kImageObserverKey, kLayoutObserverKey, kTextObserverKey;
 
 #pragma mark - instance subclasses
 
@@ -93,7 +95,7 @@ static BOOL overrideOnClass(Class cls, SEL selector, id (^make)(IMP replaced)) {
 // Said once per class: what could not be watched at all, and what had to be watched through its class.
 static void logWatch(UIView *view, SEL selector, BOOL kept, BOOL onClass) {
     static NSMutableSet<NSString *> *logged;
-    NSString *name = NSStringFromClass(object_getClass(view));
+    NSString *name = @(object_getClassName(view));
     NSString *mark = [NSString stringWithFormat:@"%@ %s", name, sel_getName(selector)];
     if (!SGLogFirst(&logged, mark)) return;
     if (!kept) SGLog(@"redesign kit: %@ cannot be watched for %s", name, sel_getName(selector));
@@ -105,19 +107,31 @@ static void logWatch(UIView *view, SEL selector, BOOL kept, BOOL onClass) {
 // so an instance KVO observes (the player's repeat button) is held too: KVO's class passes setAlpha: on to it. Only a
 // class inside the app: a plain UILabel KVO observes answers UILabel, which must never be touched. An instance marked
 // on an earlier call is held already: callers ask on every layout pass.
-static BOOL holdAlphaOnClass(UIView *view, CGFloat alpha) {
-    NSNumber *held = objc_getAssociatedObject(view, &kHeldAlphaKey);
+static char kDropdownPeerKey;
+static BOOL holdAlphaOnClass(UIView *view, CGFloat alpha, BOOL temporary) {
+    const void *key = temporary ? &kDropdownPeerKey : SGRHeldAlphaKey();
+    NSNumber *held = objc_getAssociatedObject(view, key);
     if (held && held.doubleValue == alpha) return YES;
-    BOOL spotifys = [[NSBundle bundleForClass:view.class].bundlePath hasPrefix:NSBundle.mainBundle.bundlePath];
-    BOOL onClass = spotifys && overrideOnClass(view.class, @selector(setAlpha:), ^id(IMP replaced) {
+    Class cls = view.class;
+    BOOL spotifys = [[NSBundle bundleForClass:cls].bundlePath hasPrefix:NSBundle.mainBundle.bundlePath];
+    if (!spotifys && temporary && adopt(view, "SGRDropdownPeer_", ^(Class sub, Class original) {})) {
+        cls = object_getClass(view);
+        spotifys = YES;
+    }
+    BOOL onClass = spotifys && overrideOnClass(cls, @selector(setAlpha:), ^id(IMP replaced) {
         return ^(UIView *self, CGFloat given) {
-            NSNumber *hold = objc_getAssociatedObject(self, &kHeldAlphaKey);
+            NSNumber *hold = objc_getAssociatedObject(self, &kDropdownPeerKey) ?: objc_getAssociatedObject(self, SGRHeldAlphaKey());
             ((void (*)(id, SEL, CGFloat))replaced)(self, @selector(setAlpha:), hold ? hold.doubleValue : given);
         };
     });
-    if (onClass) objc_setAssociatedObject(view, &kHeldAlphaKey, @(alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (onClass) objc_setAssociatedObject(view, key, @(alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     logWatch(view, @selector(setAlpha:), onClass, onClass);
     return onClass;
+}
+
+void SGRHideDropdownPeer(UIView *view, BOOL hide) {
+    if (hide) holdAlphaOnClass(view, 0, YES);
+    else objc_setAssociatedObject(view, &kDropdownPeerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 #pragma mark - visibility through the ancestor chain
@@ -318,7 +332,8 @@ void SGRSuppress(UIView *view) {
     });
     // One of Spotify's Swift classes (an Encore button, whose state render sets its alpha back to 1) keeps it
     // through an override on the class, which only holds the instances marked here (holdAlphaOnClass).
-    if (!kept) holdAlphaOnClass(view, 0);
+    if (kept) objc_setAssociatedObject(view, SGRHeldAlphaKey(), @0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    else holdAlphaOnClass(view, 0, NO);
     view.alpha = 0;
     view.userInteractionEnabled = NO;
     view.accessibilityElementsHidden = YES;
@@ -326,7 +341,7 @@ void SGRSuppress(UIView *view) {
 
 void SGRKeepOpaque(UIView *view) {
     if (!view) return;
-    holdAlphaOnClass(view, 1);
+    holdAlphaOnClass(view, 1, NO);
     if (view.alpha != 1) view.alpha = 1;
 }
 

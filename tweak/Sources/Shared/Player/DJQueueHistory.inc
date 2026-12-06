@@ -1,4 +1,5 @@
-static NSString *sSetPage, *sSetInteraction, *sLastArrival;
+static NSString *sSetPage, *sSetInteraction;
+static SPTPlayerTrack *sLastArrival;
 static NSMutableSet *sKnownOccurrences;
 static SPTPlayerState *sProjectionInput, *sProjection;
 static SPTPlayerTrack *sReportedTrack;
@@ -15,6 +16,9 @@ static __weak id sPreviousPlayer;
 static SPTPlayerTrack *sPreviousTarget;
 static NSString *sAcceptedRevision;
 static SPTPlayerTrack *sAcceptedTrack;
+static SPTPlayerTrack *sStaleAttemptTrack;
+static NSString *sStaleAttemptRevision;
+static NSUInteger sStaleAttemptSession, sStaleAttemptEpoch;
 static BOOL sWasPaused;
 @class SGDJSourceReceipt, SGDJRenderReceipt;
 static SGDJSourceReceipt *sSource;
@@ -54,6 +58,7 @@ static void clearSetRows(void) {
     [sHidden removeAllObjects]; [sPlayedBefore removeAllObjects]; [sPlayed removeAllObjects];
     [sVoiced removeAllObjects]; [sCarded removeAllObjects]; [sCardTracks removeAllObjects];
     sLastArrival = nil; takePreviousTarget(sessionPlayer); sProjectionInput = sProjection = nil;
+    sStaleAttemptTrack = nil; sStaleAttemptRevision = nil;
     sReportSnapshotValid = NO;
     sReportedTrack = nil; sReportedFuture = sReportedReverse = sReportedPhysical = sShownRows = nil;
     sReportedIntent = nil; sReportedTarget = sReportedPrepared = nil; sReportedProof = nil; sReportedSeenUID = nil;
@@ -220,10 +225,16 @@ static void leaveDJ(void) {
     if (!sSetDeterminate && !isCoreQueued(state.track)) abandonIntent(NO);
     else jump = acceptArrival(state);
     BOOL preparedJump = jump != nil;
-    NSString *arrival = trackKey(state.track);
     BOOL skipRemoved = NO;
-    if (![arrival isEqual:sLastArrival]) {
-        BOOL backward = sameTrack(takePreviousTarget(source),state.track);
+    if (!sameTrack(sLastArrival,state.track)) {
+        SPTPlayerTrack *target = takePreviousTarget(source);
+        BOOL backward = target && sameTrack(target,state.track);
+        if (backward && isDJTrack(sLastArrival) && !isCoreQueued(sLastArrival) && !isHidden(sLastArrival)) {
+            NSString *uid = originalOf(sLastArrival).UID;
+            NSUInteger index = playedIndex(uid);
+            if (index != NSNotFound) [sPlayed removeObjectAtIndex:index];
+            if (uid) [sPlayedBefore removeObject:uid];
+        }
         BOOL hidden = isHidden(state.track);
         SPTPlayerTrack *paired = state.future.firstObject;
         BOOL knownVoice = isCardRow(state.track) && hidden && sameTrack(state.track,[sCardTracks objectForKey:state.track.UID]) &&
@@ -232,7 +243,7 @@ static void leaveDJ(void) {
         skipRemoved = sLastArrival && !backward && !intended && !state.isPaused && !sSkip && (sSetDeterminate || knownVoice) &&
             (isDJTrack(state.track) || (isCardRow(state.track) && hidden)) && !isCoreQueued(state.track) &&
             !manualPrefix(acceptedPhysical(state)) && !manualPrefix(state.future) && (hidden || wasPlayed(state.track.UID));
-        sLastArrival = arrival;
+        sLastArrival = [state.track copy];
         if (!skipRemoved && isDJTrack(state.track) && !isCoreQueued(state.track) && sSetDeterminate &&
             !sIntent && !sSkip && playedIndex(state.track.UID) == NSNotFound) [sPlayed addObject:state.track];
     }

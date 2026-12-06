@@ -3,6 +3,7 @@
 #import <CoreBluetooth/CoreBluetooth.h>
 #import "../harness-fail.h"
 #import "Shared/Navigation/TabIcons.h"
+#import "PlayerConnectVolume.h"
 
 @interface FixturePrivateImage : UIImage
 @end
@@ -17,8 +18,8 @@ static UIImage *fixtureImage(NSString *name) {
 }
 
 static NSMutableArray<void (^)(id)> *replies;
-static NSString *port, *outputUID;
-static NSUInteger sessionQueries, aggregatorQueries;
+static NSString *port, *outputUID, *outputName = @"Renamed";
+static _Atomic NSUInteger sessionQueries, aggregatorQueries;
 @interface FixtureSession : NSObject
 @property NSString *portType, *UID, *portName;
 @end
@@ -27,14 +28,15 @@ static NSUInteger sessionQueries, aggregatorQueries;
     ++sessionQueries;
     FixtureSession *device = [self new];
     device.portType = port;
-    device.UID = outputUID ?: port;
-    device.portName = @"Renamed";
+    device.UID = outputUID;
+    device.portName = outputName;
     return device;
 }
 - (instancetype)currentRoute { return self; }
 - (NSArray<AVAudioSessionPortDescription *> *)outputs { return @[(id)self]; }
 @end
 @interface FixtureRoute : NSObject
+@property BOOL isSplitRoute, isDeviceSpeakerRoute;
 @property NSString *productIdentifier, *modelID;
 @property FixtureRoute *outputDevice;
 @end
@@ -80,15 +82,41 @@ static BOOL fixtureMode(void) { return runningRedesign; }
 #undef NSClassFromString
 #undef AVAudioSession
 #define SGR_ROUTE_CHECK 1
+#define SGRPlayerVolumeOn discFixtureVolumeOn
 #import "footer-disc-check.m"
+#undef SGRPlayerVolumeOn
+BOOL SGRPlayerVolumeOn(void) { return YES; }
+
+@protocol SPTConnectVolumeObserver
+- (void)connectVolumeDidChangeToValue:(double)value;
+- (void)remoteMediaSessionVolumeDidChangeToValue:(double)value;
+- (void)groupedDeviceVolumeDidChangeToValue:(double)value groupDeviceIdentifier:(NSString *)identifier;
+@end
+@interface _TtC18Connect_VolumeImpl10VolumeImpl : NSObject
+@property double connectVolume;
+@end
+@implementation _TtC18Connect_VolumeImpl10VolumeImpl
+- (void)add:(id)observer {}
+- (void)setVolume:(double)value reason:(NSString *)reason {}
+@end
+@interface _TtC18Connect_VolumeImpl17VolumeServiceImpl : NSObject @end
+@implementation _TtC18Connect_VolumeImpl17VolumeServiceImpl
+- (id)provideVolumeImpl { return nil; }
+@end
 
 @interface FixtureService : NSObject
 @property BOOL remote;
+@property BOOL missingRemoteEntity;
 @property NSUInteger deviceType;
 @end
 @implementation FixtureService
++ (void)load { (void)NSStringFromProtocol(@protocol(SPTConnectVolumeObserver)); }
 - (BOOL)isPlayingRemotely { aggregatorQueries++; return self.remote; }
-- (id)activeConnectEntity { return self; }
+- (id)activeConnectEntity { return self.remote && self.missingRemoteEntity ? nil : self; }
+@end
+@interface FixtureLocalService : FixtureService @end
+@implementation FixtureLocalService
+- (BOOL)isSelf { return YES; }
 @end
 @interface _TtC22Connect_AggregatorImpl24ConnectAggregatorService : NSObject
 @property id service;
@@ -165,12 +193,15 @@ static void answer(NSUInteger index, id route) {
 
 extern CBManagerAuthorization fixturePermission;
 extern NSUInteger centralInits, cancellations, connections;
-extern dispatch_block_t readDeadline;
+extern dispatch_block_t radioTimer;
 void installBluetooth(void);
 extern uint16_t fixtureVendor;
 void useNewPeripherals(void);
+void namePeripherals(NSString *a, NSString *b);
 BOOL power(CBManagerState state, NSUInteger count);
 dispatch_block_t deliverProduct(uint16_t product, BOOL disconnect);
+void missingPnP(void);
+void failPnPRead(NSError *error);
 
 @interface FixtureImageLayer : CALayer @end
 @implementation FixtureImageLayer @end
@@ -196,6 +227,295 @@ static CALayer *addCard(UIView *root, CGFloat y) {
         imageWithActions:^(UIGraphicsImageRendererContext *context) { [context fillRect:glyph.bounds]; }].CGImage;
     [card.layer addSublayer:glyph];
     return glyph;
+}
+
+static void postConfiguration(FixtureSession *previous) {
+    dispatch_group_t posting = dispatch_group_create();
+    dispatch_group_async(posting, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+        [NSNotificationCenter.defaultCenter postNotificationName:AVAudioSessionRouteChangeNotification object:nil userInfo:@{
+            AVAudioSessionRouteChangeReasonKey: @(AVAudioSessionRouteChangeReasonRouteConfigurationChange),
+            AVAudioSessionRouteChangePreviousRouteKey: previous
+        }];
+    });
+    HARNESS_CHECK(!dispatch_group_wait(posting, dispatch_time(DISPATCH_TIME_NOW, 2*NSEC_PER_SEC)));
+}
+
+static void checkProduct(SGRGlyphView *button, NSString *symbol) {
+    HARNESS_CHECK([button.symbol isEqual:symbol] && [SGRPlayerLocalProductSymbol() isEqual:symbol]);
+}
+
+static void stableLocalChecks(FixtureService *service, SGRGlyphView *button, CALayer *glyph) {
+    _TtC18Connect_VolumeImpl21AggregatorEventSource *events = [_TtC18Connect_VolumeImpl21AggregatorEventSource new];
+    [events aggregator:service didUpdateActiveConnectEntity:service];
+    outputName = @"AirPods";
+    namePeripherals(outputName, outputName);
+    changed(AVAudioSessionRouteChangeNotification);
+    checkProduct(button, @"airpods");
+    power(CBManagerStatePoweredOn, 1);
+    deliverProduct(0x201B, NO)();
+    checkProduct(button, @"airpods.gen4");
+    drain();
+    __block NSUInteger volumeEvents = 0, sheetChanges = 0;
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    id volume = [nc addObserverForName:SGRConnectVolumeChangedNotification object:nil queue:nil
+                            usingBlock:^(NSNotification *note) { volumeEvents++; }];
+    id sheet = [nc addObserverForName:SGRLocalProductChanged object:nil queue:nil
+                          usingBlock:^(NSNotification *note) { sheetChanges++; }];
+    NSUInteger epoch = SGRAppleProductsEpoch(), starts = centralInits, queries = replies.count;
+    [events aggregator:service didUpdateActiveConnectEntity:service];
+    HARNESS_CHECK(SGRAppleProductsEpoch() == epoch && volumeEvents == 1 && queries == replies.count);
+    postConfiguration(FixtureSession.sharedInstance);
+    HARNESS_CHECK(SGRAppleProductsEpoch() == epoch);
+    drain();
+    checkProduct(button, @"airpods.gen4");
+    HARNESS_CHECK(glyph.mask && !sheetChanges && centralInits == starts);
+    [nc removeObserver:volume];
+    [nc removeObserver:sheet];
+
+    answer(replies.count - 1, @"airpods");
+    changed(UIApplicationWillEnterForegroundNotification);
+    checkProduct(button, @"airpods");
+    answer(replies.count - 1, [FixtureRoute new]);
+    checkProduct(button, @"airpods");
+    for (NSNumber *split in @[@YES, @NO]) {
+        changed(UIApplicationWillEnterForegroundNotification);
+        answer(replies.count - 1, @"airpods");
+        changed(UIApplicationWillEnterForegroundNotification);
+        FixtureRoute *route = [FixtureRoute new];
+        route.isSplitRoute = split.boolValue;
+        route.isDeviceSpeakerRoute = !split.boolValue;
+        answer(replies.count - 1, route);
+        NSString *explicitSymbol = split.boolValue ? @"person.2.fill" : @"hifispeaker.fill";
+        HARNESS_CHECK([button.symbol isEqual:explicitSymbol] && !SGRPlayerLocalProductSymbol());
+        postConfiguration(FixtureSession.sharedInstance);
+        drain();
+        HARNESS_CHECK([button.symbol isEqual:explicitSymbol] && !SGRPlayerLocalProductSymbol() && !glyph.mask);
+        answer(replies.count - 1, nil);
+        HARNESS_CHECK([button.symbol isEqual:explicitSymbol] && !SGRPlayerLocalProductSymbol() && !glyph.mask);
+        postConfiguration(FixtureSession.sharedInstance);
+        drain();
+        answer(replies.count - 1, @"airpods");
+        checkProduct(button, @"airpods");
+        HARNESS_CHECK(glyph.mask);
+    }
+
+    entityHandoff(service, ^{
+        service.remote = YES;
+        events.insideUpdate = ^{ HARNESS_CHECK(SGRAppleProductsEpoch() > epoch); };
+        [events aggregator:service didUpdateActiveConnectEntity:service];
+        events.insideUpdate = nil;
+        service.remote = NO;
+    });
+    epoch = SGRAppleProductsEpoch();
+    [events aggregator:service didUpdateActiveConnectEntity:service];
+    HARNESS_CHECK(SGRAppleProductsEpoch() > epoch);
+    outputName = @"Renamed";
+    useNewPeripherals();
+    changed(AVAudioSessionRouteChangeNotification);
+    HARNESS_CHECK(power(CBManagerStatePoweredOn, 1));
+    dispatch_block_t lateBLE = deliverProduct(0x201B, NO);
+    replies.lastObject(@"airpods");
+    epoch = SGRAppleProductsEpoch();
+    events.insideUpdate = ^{
+        HARNESS_CHECK(SGRAppleProductsEpoch() == epoch);
+        service.remote = YES;
+        service.missingRemoteEntity = YES;
+        finishWorker();
+        HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol());
+        __block NSUInteger publications = 0;
+        id observer = [nc addObserverForName:SGRAppleProductChangedNotification object:nil queue:nil
+                                 usingBlock:^(NSNotification *note) { if (note.object) publications++; }];
+        lateBLE();
+        [nc removeObserver:observer];
+        HARNESS_CHECK(publications == 0);
+        HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol() &&
+                      !SGRAppleProductSymbolForUID(outputUID));
+        outputName = @"AirPods";
+        NSUInteger starts = centralInits, pending = replies.count;
+        postConfiguration(FixtureSession.sharedInstance);
+        drain();
+        HARNESS_CHECK(centralInits == starts && replies.count == pending && !SGRPlayerLocalProductSymbol() &&
+                      [button.symbol isEqual:@"hifispeaker.fill"]);
+        outputName = @"Renamed";
+    };
+    [events aggregator:service didUpdateActiveConnectEntity:service];
+    HARNESS_CHECK(SGRAppleProductsEpoch() > epoch);
+    events.insideUpdate = nil;
+    service.missingRemoteEntity = NO;
+    service.remote = NO;
+    for (id uncertain in @[[FixtureService new], NSNull.null]) {
+        [events aggregator:service didUpdateActiveConnectEntity:service];
+        epoch = SGRAppleProductsEpoch();
+        events.insideUpdate = ^{ HARNESS_CHECK(SGRAppleProductsEpoch() > epoch); };
+        [events aggregator:service didUpdateActiveConnectEntity:uncertain == NSNull.null ? nil : uncertain];
+        events.insideUpdate = nil;
+    }
+}
+
+static void configurationHandoffChecks(SGRGlyphView *button) {
+    for (id successor in @[@"B", @"", NSNull.null]) {
+        outputUID = @"A";
+        changed(AVAudioSessionRouteChangeNotification);
+        answer(replies.count - 1, @"airpods");
+        checkProduct(button, @"airpods");
+        changed(UIApplicationWillEnterForegroundNotification);
+        answer(replies.count - 1, @"speaker.fill");
+        checkProduct(button, @"airpods");
+        changed(UIApplicationWillEnterForegroundNotification);
+        replies.lastObject(@"airpods");
+        power(CBManagerStatePoweredOn, 1);
+        dispatch_block_t late = deliverProduct(0x201B, NO);
+        FixtureSession *previous = FixtureSession.sharedInstance;
+        outputUID = successor == NSNull.null ? nil : successor;
+        NSUInteger epoch = SGRAppleProductsEpoch();
+        postConfiguration(previous);
+        HARNESS_CHECK(SGRAppleProductsEpoch() > epoch && !SGRPlayerLocalProductSymbol());
+        late();
+        HARNESS_CHECK(!SGRAppleProductSymbolForUID(@"A"));
+        finishWorker();
+        HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol());
+        if (!outputUID.length) {
+            answer(replies.count - 1, @"airpods");
+            changed(UIApplicationWillEnterForegroundNotification);
+            HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol());
+        }
+    }
+}
+
+static void radioStateChecks(SGRGlyphView *button) {
+    outputUID = @"reset";
+    for (NSNumber *state in @[@(CBManagerStateResetting), @(CBManagerStateUnknown)]) {
+        for (NSNumber *published in @[@NO, @YES]) {
+            changed(AVAudioSessionRouteChangeNotification);
+            NSUInteger epoch = SGRAppleProductsEpoch(), starts = centralInits;
+            power(CBManagerStateUnknown, 0);
+            power(CBManagerStateResetting, 0);
+            HARNESS_CHECK(power(CBManagerStatePoweredOn, 1) && starts == centralInits && epoch == SGRAppleProductsEpoch());
+            dispatch_block_t old = deliverProduct(0x201B, YES), deadline = radioTimer;
+            if (published.boolValue) { old(); checkProduct(button, @"airpods.gen4"); }
+            power(state.integerValue, 0);
+            HARNESS_CHECK(SGRAppleProductsEpoch() > epoch && starts + 1 == centralInits);
+            HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol());
+            HARNESS_CHECK(power(CBManagerStatePoweredOn, 1));
+            old();
+            deadline();
+            HARNESS_CHECK(!SGRPlayerLocalProductSymbol());
+            deliverProduct(0x2002, NO)();
+            checkProduct(button, @"airpods");
+        }
+    }
+    outputName = @"AirPods";
+    namePeripherals(outputName, outputName);
+    for (NSNumber *terminal in @[@(CBManagerStateUnauthorized), @(CBManagerStateUnsupported)]) {
+        changed(AVAudioSessionRouteChangeNotification);
+        power(CBManagerStatePoweredOn, 1);
+        deliverProduct(0x2002, NO)();
+        NSUInteger starts = centralInits;
+        power(terminal.integerValue, 0);
+        drain();
+        HARNESS_CHECK(centralInits == starts && [button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol());
+        NSUInteger terminalEpoch = SGRAppleProductsEpoch();
+        postConfiguration(FixtureSession.sharedInstance);
+        drain();
+        HARNESS_CHECK(SGRAppleProductsEpoch() == terminalEpoch && centralInits == starts &&
+                      [button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol());
+        changed(AVAudioSessionRouteChangeNotification);
+        HARNESS_CHECK(centralInits == starts + 1 && power(CBManagerStatePoweredOn, 1));
+        deliverProduct(0x201B, NO)();
+        checkProduct(button, @"airpods.gen4");
+    }
+    outputName = @"Renamed";
+    useNewPeripherals();
+}
+
+static void retryChecks(SGRGlyphView *button, UIView *footer, UIViewController *sheet) {
+    UIWindow *window = footer.window;
+    changed(AVAudioSessionRouteChangeNotification);
+    NSUInteger starts = centralInits;
+    radioTimer = nil;
+    power(CBManagerStatePoweredOn, 0);
+    HARNESS_CHECK(radioTimer);
+    dispatch_block_t retry = radioTimer;
+    changed(UIApplicationWillEnterForegroundNotification);
+    changed(UIApplicationWillEnterForegroundNotification);
+    HARNESS_CHECK(centralInits == starts);
+    retry();
+    HARNESS_CHECK(centralInits == starts + 1 && power(CBManagerStatePoweredOn, 1));
+    dispatch_block_t deadline = radioTimer;
+    radioTimer = nil;
+    deadline();
+    retry();
+    changed(UIApplicationWillEnterForegroundNotification);
+    HARNESS_CHECK(!radioTimer && centralInits == starts + 1 && !SGRPlayerLocalProductSymbol());
+    NSUInteger epoch = SGRAppleProductsEpoch();
+    [footer removeFromSuperview];
+    [sheet viewDidDisappear:NO];
+    [sheet viewWillAppear:NO];
+    [window addSubview:footer];
+    drain();
+    HARNESS_CHECK(epoch == SGRAppleProductsEpoch() && centralInits == starts + 2);
+    power(CBManagerStatePoweredOn, 0);
+    HARNESS_CHECK(!radioTimer);
+
+    changed(AVAudioSessionRouteChangeNotification);
+    HARNESS_CHECK(power(CBManagerStatePoweredOn, 1));
+    radioTimer = nil;
+    failPnPRead([NSError errorWithDomain:CBErrorDomain code:CBErrorConnectionTimeout userInfo:nil]);
+    HARNESS_CHECK(radioTimer);
+    starts = centralInits;
+    radioTimer();
+    HARNESS_CHECK(centralInits == starts + 1 && power(CBManagerStatePoweredOn, 1));
+    deliverProduct(0x2002, NO)();
+    checkProduct(button, @"airpods");
+
+    changed(AVAudioSessionRouteChangeNotification);
+    HARNESS_CHECK(power(CBManagerStatePoweredOn, 1));
+    radioTimer = nil;
+    failPnPRead([NSError errorWithDomain:CBATTErrorDomain code:CBATTErrorReadNotPermitted userInfo:nil]);
+    HARNESS_CHECK(!radioTimer && !SGRPlayerLocalProductSymbol());
+
+    changed(AVAudioSessionRouteChangeNotification);
+    HARNESS_CHECK(power(CBManagerStatePoweredOn, 1));
+    radioTimer = nil;
+    missingPnP();
+    starts = centralInits;
+    postConfiguration(FixtureSession.sharedInstance);
+    drain();
+    HARNESS_CHECK(centralInits == starts && !radioTimer && !SGRPlayerLocalProductSymbol());
+
+    outputName = @"  Café’s Buds\n";
+    namePeripherals(@"Cafe\u0301's Buds", @"Café‘s Buds ");
+    for (NSNumber *last in @[@0x201C, @0x2002, @0xFFFF]) {
+        changed(AVAudioSessionRouteChangeNotification);
+        power(CBManagerStatePoweredOn, 2);
+        deliverProduct(0x201B, NO)();
+        HARNESS_CHECK(!SGRPlayerLocalProductSymbol());
+        radioTimer = nil;
+        deliverProduct(last.unsignedShortValue, NO)();
+        starts = centralInits;
+        changed(UIApplicationWillEnterForegroundNotification);
+        HARNESS_CHECK(centralInits == starts && !radioTimer);
+        if (last.unsignedShortValue == 0x201C) checkProduct(button, @"airpods.gen4");
+        else HARNESS_CHECK(!SGRPlayerLocalProductSymbol() && [button.symbol isEqual:@"hifispeaker.fill"]);
+    }
+    outputName = @"Renamed";
+    useNewPeripherals();
+    changed(AVAudioSessionRouteChangeNotification);
+    HARNESS_CHECK(power(CBManagerStatePoweredOn, 1));
+    deliverProduct(0x201B, NO)();
+    checkProduct(button, @"airpods.gen4");
+    epoch = SGRAppleProductsEpoch();
+    [sheet viewDidDisappear:NO];
+    [footer removeFromSuperview];
+    HARNESS_CHECK(!SGRPlayerLocalProductSymbol());
+    [window addSubview:footer];
+    [sheet viewWillAppear:NO];
+    drain();
+    HARNESS_CHECK(epoch == SGRAppleProductsEpoch() && power(CBManagerStatePoweredOn, 2));
+    deliverProduct(0x201B, NO)();
+    deliverProduct(0x2002, NO)();
+    answer(replies.count - 1, @"speaker.fill");
+    HARNESS_CHECK([button.symbol isEqual:@"speaker.fill"] && !SGRPlayerLocalProductSymbol());
 }
 
 static void productChecks(UIWindow *window, UIView *footer, FixtureService *service, FixtureService *retiredService,
@@ -251,10 +571,24 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     changed(AVAudioSessionRouteChangeNotification);
     answer(replies.count - 1, active);
     HARNESS_CHECK(([@[@"airpods.pro", @"airpodspro"] containsObject:button.symbol]));
-    systemOutput = nil;
-    [sheet viewDidDisappear:NO];
+    fixturePermission = CBManagerAuthorizationDenied;
+    changed(AVAudioSessionRouteChangeNotification);
+    answer(replies.count - 1, [FixtureRoute new]);
+    checkProduct(button, @"airpods");
+    HARNESS_CHECK(centralInits == 0);
+    NSUInteger deniedEpoch = SGRAppleProductsEpoch();
     fixturePermission = CBManagerAuthorizationAllowedAlways;
     useNewPeripherals();
+    postConfiguration(FixtureSession.sharedInstance);
+    drain();
+    HARNESS_CHECK(SGRAppleProductsEpoch() == deniedEpoch && centralInits == 1 && power(CBManagerStatePoweredOn, 1));
+    deliverProduct(0x2014, NO)();
+    HARNESS_CHECK(([@[@"airpods.pro", @"airpodspro"] containsObject:button.symbol]));
+    answer(replies.count - 1, [FixtureRoute new]);
+    HARNESS_CHECK(([@[@"airpods.pro", @"airpodspro"] containsObject:button.symbol] &&
+                   [SGRPlayerLocalProductSymbol() isEqual:button.symbol]));
+    systemOutput = nil;
+    [sheet viewDidDisappear:NO];
     outputUID = @"headset-tacl";
     changed(AVAudioSessionRouteChangeNotification);
     [sheet viewWillAppear:NO];
@@ -266,11 +600,16 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     deliverProduct(0x201B, NO)();
     HARNESS_CHECK(!SGRAppleProductSymbolForUID(outputUID));
     deliverProduct(0x201C, NO)();
+    checkProduct(button, @"airpods.gen4");
     drain();
     HARNESS_CHECK([SGRAppleProductSymbolForUID(outputUID) isEqual:@"airpods.gen4"]);
     answer(replies.count - 1, [FixtureRoute new]);
     HARNESS_CHECK([button.symbol isEqual:@"airpods.gen4"] && [SGRPlayerLocalProductSymbol() isEqual:@"airpods.gen4"] && glyph.mask);
     contextOutput = nil;
+    stableLocalChecks(service, button, glyph);
+    configurationHandoffChecks(button);
+    radioStateChecks(button);
+    retryChecks(button, footer, sheet);
     outputUID = @"headset-tsco";
     port = AVAudioSessionPortBluetoothHFP;
     changed(AVAudioSessionRouteChangeNotification);
@@ -316,7 +655,9 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     changed(AVAudioSessionRouteChangeNotification);
     power(CBManagerStatePoweredOn, 1);
     fixtureVendor = 0x1234;
+    radioTimer = nil;
     deliverProduct(0x2002, NO)();
+    HARNESS_CHECK(!radioTimer);
     fixtureVendor = 0x004c;
     NSUInteger completed = centralInits;
     changed(UIApplicationWillEnterForegroundNotification);
@@ -389,7 +730,7 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     publications = 0;
     power(CBManagerStatePoweredOn, 1);
     dispatch_block_t old = deliverProduct(0x2014, YES);
-    readDeadline();
+    radioTimer();
     changed(AVAudioSessionRouteChangeNotification);
     power(CBManagerStatePoweredOn, 1);
     dispatch_block_t current = deliverProduct(0x2002, NO);
@@ -545,6 +886,25 @@ static void productChecks(UIWindow *window, UIView *footer, FixtureService *serv
     NSUInteger stopped = connections;
     power(CBManagerStatePoweredOn, 1);
     HARNESS_CHECK(connections == stopped);
+    for (NSNumber *background in @[@NO, @YES]) {
+        changed(AVAudioSessionRouteChangeNotification);
+        [sheet viewWillAppear:NO];
+        power(CBManagerStatePoweredOn, 1);
+        dispatch_block_t completion = deliverProduct(0x2002, NO), deadline = radioTimer;
+        radioTimer = nil;
+        deadline();
+        dispatch_block_t retry = radioTimer;
+        HARNESS_CHECK(retry);
+        NSUInteger starts = centralInits, connected = connections;
+        if (background.boolValue) changed(UIApplicationDidEnterBackgroundNotification);
+        else [sheet viewDidDisappear:NO];
+        retry();
+        deadline();
+        completion();
+        if (background.boolValue) [sheet viewDidDisappear:NO];
+        changed(UIApplicationWillEnterForegroundNotification);
+        HARNESS_CHECK(centralInits == starts && connections == connected && !SGRPlayerLocalProductSymbol());
+    }
     [sheet.view removeFromSuperview];
     [NSNotificationCenter.defaultCenter removeObserver:observer];
 }
@@ -628,7 +988,7 @@ static void runChecks(UIWindow *window) {
             [events aggregator:service didUpdateActiveConnectEntity:service];
         });
         HARNESS_CHECK(!dispatch_semaphore_wait(entered, dispatch_time(DISPATCH_TIME_NOW, 2*NSEC_PER_SEC)));
-        FixtureService *replacement = [FixtureService new];
+        FixtureService *replacement = [FixtureLocalService new];
         replacement.remote = YES;
         replacement.deviceType = 2;
         provider.service = replacement;

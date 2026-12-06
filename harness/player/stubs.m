@@ -59,6 +59,8 @@ UIImage *SGRAccentTintedImage(UIImage *image, UIColor *override) { return image;
 void SGRAccentSetLayerOverride(CALayer *layer, UIColor *override) {}
 // NowPlayingBar.x: no now playing bar follows the tab bar here.
 void SGRNowPlayingBarFollowTabBar(void) {}
+UIView *SGRInlineGlassSource(CGFloat *shift) { return nil; }
+void SGRRestoreInlineGlass(void) {}
 
 #pragma mark - Shared/Player/PlayerEvents.x
 
@@ -424,6 +426,7 @@ void SGRShownTitleSlide(CGFloat slide) {}
 static double sg_speed = 1, sg_speedBeforeHold;
 double SGPlayerSpeed(void) { return sg_speed; }
 id SGRRemoteConnectEntity(void) { return nil; }
+BOOL SGRConnectIsPlayingRemotely(void) { return NO; }
 BOOL SGPlayerBeginSpeedHold(double speed) { sg_speedBeforeHold = sg_speed; sg_speed = speed; return YES; }
 void SGPlayerEndSpeedHold(void) { sg_speed = sg_speedBeforeHold; }
 BOOL SGPlayerSpeedAllowed(void) { return YES; }

@@ -174,7 +174,9 @@ static UIViewController *modSettingsPage(void) {
                 SGL(@"settings.search.appearance.keywords", @"theme colour color typeface font amoled black dark icon")),
         foundByLook(looked, pageRow(SGL(@"settings.main.tabbar.title", @"Tab bar"), @"rectangle.bottomthird.inset.filled", UIColor.systemGrayColor, ^UIViewController *{ return SGNavbarPage(); }),
                 @"tabbar",
-                SGL(@"settings.search.tabbar.keywords", @"navigation bar tabs bottom")),
+                SGBelowiOS26() && SGRedesignedUIStored() ?
+                    [SGL(@"settings.search.tabbar.keywords", @"navigation bar tabs bottom") stringByAppendingFormat:@" %@", SGL(@"settings.tabbar.lens_accent.title", @"Tabs in the accent")] :
+                    SGL(@"settings.search.tabbar.keywords", @"navigation bar tabs bottom")),
     ], SGRestartNote)];
 
     // Each row opens the screen settings of the look currently selected.

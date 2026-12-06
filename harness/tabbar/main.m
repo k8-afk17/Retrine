@@ -4,9 +4,14 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import "../harness-fail.h"
+#import "../harness-wait.h"
+#import "touch.h"
+#import "Core/SGGlass.h"
+#import "Core/SGUIMode.h"
 #import "Core/SGViewTree.h"
 #import "Core/SGPrefs.h"
 #import "Redesigned/Navbar/Navbar.h"
+#import "Redesigned/Navbar/TabBarLegacy.h"
 #import "Shared/Navigation/TabIcons.h"
 
 #pragma mark - Spotify's classes, by the names the hooks look for
@@ -346,8 +351,14 @@ static __weak UIView *sgJamStrip;
 @interface _TtC23NavigationUI_TabBarImpl19TabBarItemElementUI : NSObject
 @property (nonatomic, weak) UITapGestureRecognizer *tap;
 @end
+static NSUInteger navigationTaps, unrelatedTaps;
+@interface UnrelatedTabGesture : NSObject
+@end
+@implementation UnrelatedTabGesture
++ (void)handleTap { unrelatedTaps++; }
+@end
 @implementation _TtC23NavigationUI_TabBarImpl19TabBarItemElementUI
-- (void)handleTap { [_TtC23NavigationUI_TabBarImpl19TabBarContainerImpl tapped:self.tap]; }
+- (void)handleTap { navigationTaps++; [_TtC23NavigationUI_TabBarImpl19TabBarContainerImpl tapped:self.tap]; }
 @end
 @implementation _TtC23NavigationUI_TabBarImpl19TabBarContainerImpl
 - (UILayoutGuide *)compactTabBarHeightLayoutGuide { return self.compactGuide; }
@@ -1333,6 +1344,7 @@ __attribute__((constructor(101))) static void sgr_harnessDefaults(void) {
     NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
     NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
     [store setBool:YES forKey:@"spotifyglass.redesign"];
+    if (!SGRedesignAvailable()) [store setBool:[args containsObject:@"material"] forKey:SGKeyLegacyGlass];
     if ([args containsObject:@"off"]) [store setBool:NO forKey:SGRKeyNavbarFade];
     else [store removeObjectForKey:SGRKeyNavbarFade];
     [store setBool:NO forKey:SGRKeyNavbarSymbols];
@@ -1407,13 +1419,15 @@ static void samplePanel(SGHarnessChrome *chrome, UIViewPropertyAnimator *animati
 
 #ifdef HARNESS_COMPOSED
 #include "launch-check.inc"
+#include "legacy-check.inc"
 #endif
 
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
     self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
 #ifdef HARNESS_COMPOSED
-    if ([NSProcessInfo.processInfo.arguments containsObject:@"observation"]) runStockObservation(self.window);
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"legacy"]) runLegacy(self.window);
+    else if ([NSProcessInfo.processInfo.arguments containsObject:@"observation"]) runStockObservation(self.window);
     else if ([NSProcessInfo.processInfo.arguments containsObject:@"organizer"]) runOrganizer(self.window);
     else runLaunch(self.window);
     return;

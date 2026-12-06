@@ -12,6 +12,7 @@ xcrun clang -DSGR_ARTWORK_PREPARE_PROBE -I"$OUT" -fobjc-arc -O0 -g -target $(una
     "$HERE/field-check.m" "$SRC/Redesigned/Kit/SGRField.m" "$SRC/Redesigned/Kit/SGRFlow.m" \
     "$SRC/Redesigned/Kit/SGRTokens.m" "$SRC/Core/SGLog.m" "$SRC/Core/SGPrefs.m" "$SRC/Settings/SGPageStyle.m" "$SRC/Core/SGLocalize.m" \
     "$SRC/Core/SGViewTree.m" "$SRC/Core/SGUIMode.m" "$SRC/Core/SGFlagForce.m" "$SRC/Core/SGGlass.m" \
+    "$SRC/Core/SGLegacyGlass.m" "$SRC/Core/SGGlassTouch.m" \
     -framework UIKit -framework QuartzCore -framework CoreGraphics -framework Symbols \
     -o "$OUT/field-check"
 "$OUT/field-check"

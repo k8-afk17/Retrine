@@ -6,15 +6,15 @@
 CBManagerAuthorization fixturePermission;
 uint16_t fixtureVendor = 0x004c;
 NSUInteger centralInits, cancellations, connections;
-dispatch_block_t readDeadline;
+dispatch_block_t radioTimer;
 static NSArray *devices;
 
 @interface FixturePeripheral : NSObject
+@property NSString *name;
 @property (weak) id<CBPeripheralDelegate> delegate;
 @property NSArray *services;
 @end
 @implementation FixturePeripheral
-- (NSString *)name { return @"Renamed"; }
 - (void)discoverServices:(NSArray *)services {}
 - (void)discoverCharacteristics:(NSArray *)characteristics forService:(id)service {}
 - (void)readValueForCharacteristic:(id)c {}
@@ -60,34 +60,54 @@ void installBluetooth(void) {
 }
 
 static FixturePeripheral *first, *second;
+void namePeripherals(NSString *a, NSString *b) {
+    first.name = a;
+    second.name = b;
+}
 void useNewPeripherals(void) {
     first = [FixturePeripheral new]; second = [FixturePeripheral new];
+    namePeripherals(@"Renamed", @"Renamed");
 }
 
 BOOL power(CBManagerState state, NSUInteger count) {
-    devices = count == 1 ? @[first] : @[second, first];
+    devices = count == 0 ? @[] : count == 1 ? @[first] : @[second, first];
     central.state = state;
     [central.delegate centralManagerDidUpdateState:(id)central];
     return central.pending != nil;
 }
 
-dispatch_block_t deliverProduct(uint16_t product, BOOL disconnect) {
-    FixtureCentral *manager = central;
-    FixturePeripheral *device = manager.pending;
-    id<CBCentralManagerDelegate> connection = manager.delegate;
+static FixtureGATT *discoverPnP(BOOL present) {
+    FixturePeripheral *device = central.pending;
     id<CBPeripheralDelegate> delegate = device.delegate;
-    HARNESS_CHECK(device && delegate && connection);
+    HARNESS_CHECK(device && delegate && central.delegate);
     FixtureGATT *service = [FixtureGATT new], *c = [FixtureGATT new];
     service.UUID = [CBUUID UUIDWithString:@"180A"];
     c.UUID = [CBUUID UUIDWithString:@"2A50"];
     c.service = service;
-    const uint8_t value[] = {1, fixtureVendor & 0xff, fixtureVendor >> 8, product & 0xff, product >> 8, 0, 0};
-    c.value = [NSData dataWithBytes:value length:sizeof(value)];
-    service.characteristics = @[c];
+    service.characteristics = present ? @[c] : @[];
     device.services = @[service];
-    [connection centralManager:(id)manager didConnectPeripheral:(id)device];
+    [central.delegate centralManager:(id)central didConnectPeripheral:(id)device];
     [delegate peripheral:(id)device didDiscoverServices:nil];
     [delegate peripheral:(id)device didDiscoverCharacteristicsForService:(id)service error:nil];
+    return c;
+}
+
+void missingPnP(void) { discoverPnP(NO); }
+
+void failPnPRead(NSError *error) {
+    FixtureGATT *c = discoverPnP(YES);
+    FixturePeripheral *device = central.pending;
+    [device.delegate peripheral:(id)device didUpdateValueForCharacteristic:(id)c error:error];
+}
+
+dispatch_block_t deliverProduct(uint16_t product, BOOL disconnect) {
+    FixtureGATT *c = discoverPnP(YES);
+    FixtureCentral *manager = central;
+    FixturePeripheral *device = manager.pending;
+    id<CBCentralManagerDelegate> connection = manager.delegate;
+    id<CBPeripheralDelegate> delegate = device.delegate;
+    const uint8_t value[] = {1, fixtureVendor & 0xff, fixtureVendor >> 8, product & 0xff, product >> 8, 0, 0};
+    c.value = [NSData dataWithBytes:value length:sizeof(value)];
     return ^{
         [delegate peripheral:(id)device didUpdateValueForCharacteristic:(id)c error:nil];
         if (disconnect) {
@@ -97,10 +117,9 @@ dispatch_block_t deliverProduct(uint16_t product, BOOL disconnect) {
     };
 }
 
-// Advance the real reader's deadline explicitly, without using radio hardware or a wall clock.
-static void captureDeadline(dispatch_source_t timer, dispatch_block_t handler) {
-    readDeadline = handler;
-    dispatch_source_set_event_handler(timer, handler);
+// The harness advances read deadlines and retry delays, never the wall clock.
+static void captureRadioTimer(dispatch_source_t timer, dispatch_block_t handler) {
+    radioTimer = handler;
 }
-#define dispatch_source_set_event_handler captureDeadline
+#define dispatch_source_set_event_handler captureRadioTimer
 #import "PlayerRouteModel.m"

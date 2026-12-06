@@ -4484,15 +4484,42 @@ static void installSettingsWorkProbes(void) {
         NSMutableArray<NSString *> *wrong = [NSMutableArray array];
         for (NSNumber *width in @[@288, @370]) {
             for (UIContentSizeCategory category in @[UIContentSizeCategoryLarge, UIContentSizeCategoryAccessibilityExtraExtraExtraLarge]) {
-                // With Star add button off and on: the card draws the star the player shows (issue #44).
-                for (NSNumber *star in @[@NO, @YES]) {
-                [NSUserDefaults.standardUserDefaults setBool:star.boolValue forKey:@"spotifyglass.redesign.player.starAdd"];
+                // Each Add button style, and Star add button's old switch with nothing stored: the card draws the add
+                // button the player shows (issues #44, #130).
+                struct { NSInteger stored; BOOL starAdd; NSString *symbol; } styles[] = {
+                    {-1, NO, nil}, {-1, YES, @"star"}, {0, YES, nil}, {1, NO, @"star"}, {2, NO, @"plus.circle"}, {3, YES, @"heart"},
+                };
+                for (size_t s = 0; s < sizeof styles / sizeof *styles; s++) {
+                if (styles[s].stored < 0) [NSUserDefaults.standardUserDefaults removeObjectForKey:@"spotifyglass.redesign.player.addStyle"];
+                else [NSUserDefaults.standardUserDefaults setInteger:styles[s].stored forKey:@"spotifyglass.redesign.player.addStyle"];
+                [NSUserDefaults.standardUserDefaults setBool:styles[s].starAdd forKey:@"spotifyglass.redesign.player.starAdd"];
+                NSString *star = [NSString stringWithFormat:@"%@ (stored %ld, old switch %@)", styles[s].symbol ?: @"off", (long)styles[s].stored, styles[s].starAdd ? @"on" : @"off"];
                 UIView *probe = [[NSClassFromString(@"SGRPlayerPreview") alloc] initWithFrame:CGRectMake(-2000, 0, width.doubleValue, 236)];
                 [self.window addSubview:probe];
                 probe.traitOverrides.preferredContentSizeCategory = category;
                 [probe updateTraitsIfNeeded];
-                UIView *starGlyph = [probe valueForKey:@"_star"];
-                if (starGlyph.hidden == star.boolValue) [wrong addObject:[NSString stringWithFormat:@"card %@ %@ star %@ while the setting is %@", width, category, starGlyph.hidden ? @"hidden" : @"shown", star.boolValue ? @"on" : @"off"]];
+                UIImageView *starGlyph = [probe valueForKey:@"_star"];
+                if (starGlyph.hidden != !styles[s].symbol) [wrong addObject:[NSString stringWithFormat:@"card %@ %@ add button %@ with %@", width, category, starGlyph.hidden ? @"hidden" : @"shown", star]];
+                if (styles[s].symbol && ![starGlyph.image.description containsString:styles[s].symbol])
+                    [wrong addObject:[NSString stringWithFormat:@"card %@ %@ add button draws %@ with %@", width, category, starGlyph.image, star]];
+                UIImageView *moreGlyph = [probe valueForKey:@"_more"];
+                if (styles[s].symbol && (![starGlyph.image.symbolConfiguration isEqualToConfiguration:moreGlyph.image.symbolConfiguration] || ![starGlyph.tintColor isEqual:moreGlyph.tintColor]))
+                    [wrong addObject:[NSString stringWithFormat:@"card %@ %@ add button %@ tint %@ is not the ⋯'s %@ tint %@ with %@", width, category,
+                                      starGlyph.image.symbolConfiguration, starGlyph.tintColor, moreGlyph.image.symbolConfiguration, moreGlyph.tintColor, star]];
+                if (s == 0) {
+                    // A pick in Add button's menu redraws the same card at once.
+                    struct { NSInteger stored; NSString *symbol; } picks[] = {{1, @"star"}, {2, @"plus.circle"}, {3, @"heart"}, {0, nil}};
+                    for (size_t p = 0; p < sizeof picks / sizeof *picks; p++) {
+                        [NSUserDefaults.standardUserDefaults setInteger:picks[p].stored forKey:@"spotifyglass.redesign.player.addStyle"];
+                        [probe performSelector:@selector(reloadLook)];
+                        BOOL right = picks[p].symbol ? !starGlyph.hidden && [starGlyph.image.description containsString:picks[p].symbol]
+                                                     : starGlyph.hidden;
+                        if (!right) [wrong addObject:[NSString stringWithFormat:@"card %@ %@ after picking style %ld: add button %@ %@", width, category,
+                                                      (long)picks[p].stored, starGlyph.hidden ? @"hidden" : @"shown", starGlyph.image]];
+                    }
+                    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"spotifyglass.redesign.player.addStyle"];
+                    [probe performSelector:@selector(reloadLook)];
+                }
                 CGFloat least = [[probe valueForKey:@"minimumHeight"] doubleValue], compact = MAX(least, 236);
                 // Include shorter screens' expanded heights as well as the full 480 pt preview.
                 NSMutableArray<NSNumber *> *sizes = [NSMutableArray arrayWithObject:@(least)];
@@ -4508,6 +4535,7 @@ static void installSettingsWorkProbes(void) {
                 [probe removeFromSuperview];
                 }
                 [NSUserDefaults.standardUserDefaults removeObjectForKey:@"spotifyglass.redesign.player.starAdd"];
+                [NSUserDefaults.standardUserDefaults removeObjectForKey:@"spotifyglass.redesign.player.addStyle"];
 
                 UITableViewCell *cell = [[NSClassFromString(@"SGRPlayerButtonsCell") alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
                 cell.frame = CGRectMake(-2000, 0, width.doubleValue, 44);
@@ -8145,7 +8173,7 @@ __attribute__((constructor(101))) static void sgr_harnessDefaults(void) {
         NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
         [store setInteger:SGRPlayerBackgroundAnimated forKey:SGRKeyPlayerArtworkBackground];
         for (NSString *key in @[SGRKeyPlayerAnimatedStill, SGRKeyPlayerAnimatedVisualiser, SGRKeyPlayerNoClipBackground, SGRKeyPlayerHoldNoClip, SGRKeyPlayerHideShuffle, SGRKeyPlayerHideRepeat,
-                                SGKeyHideVideoSwitch, SGRKeyPlayerHeaderGlass, SGRKeyPlayerStarAdd]) [store removeObjectForKey:key];
+                                SGKeyHideVideoSwitch, SGRKeyPlayerHeaderGlass, SGRKeyPlayerStarAdd, SGRKeyPlayerAddStyle]) [store removeObjectForKey:key];
     }
     [NSUserDefaults.standardUserDefaults setBool:([scenario() hasPrefix:@"lyric-line"] || [scenario() isEqual:@"preview-tap"] || [scenario() isEqual:@"preview-pending"]) forKey:SGRKeyPlayerLyricLine];
     if ([scenario() hasPrefix:@"lyric-line"]) {

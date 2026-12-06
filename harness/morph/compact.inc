@@ -7,6 +7,14 @@ static dispatch_block_t atCapture;
 static CGFloat originalFactor;
 static id<UITimingCurveProvider> recordedTiming, originalTiming;
 static NSUInteger continuations;
+#ifndef COVER_TRANSITION_ONLY
+static NSMutableSet<CADisplayLink *> *transitionLinks;
+static void (*invalidateUIKit)(id,SEL);
+static void recordInvalidate(CADisplayLink *link, SEL sel) {
+    [transitionLinks removeObject:link];
+    invalidateUIKit(link,sel);
+}
+#endif
 static void (*continueUIKit)(id, SEL, id<UITimingCurveProvider>, CGFloat);
 static void recordContinue(id object, SEL selector, id<UITimingCurveProvider> timing, CGFloat factor) {
     recordedFactor = factor;
@@ -78,6 +86,7 @@ static void recordContinue(id object, SEL selector, id<UITimingCurveProvider> ti
     UIViewPropertyAnimator *animator;
     CompactContext *transitionContext;
     UIView *overlayView, *npbSnapshotView, *tabBarSnapshotView, *blockingContentView;
+    UIView *npbView, *tabBarView;
     CGRect npbFrame;
 }
 - (void)animateTransition:(CompactContext *)context;
@@ -100,6 +109,17 @@ static void recordContinue(id object, SEL selector, id<UITimingCurveProvider> ti
     npbSnapshotView = context.missingMini ? nil : [[UIView alloc] initWithFrame:npbFrame];
     npbSnapshotView.alpha = 0;
     tabBarSnapshotView = [UIView new];
+#ifndef COVER_TRANSITION_ONLY
+    if (!SGRedesignAvailable()) {
+        npbView = sg_card;
+        if (imageTab) tabBarSnapshotView = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"house"]];
+        tabBarView = [[UIView alloc] initWithFrame:CGRectMake(0,760,390,62)];
+        static char key;
+        SGGlassFor(tabBarView,&key).frame = tabBarView.bounds;
+        [context.containerView.superview insertSubview:tabBarView belowSubview:context.containerView];
+        tabBarSnapshotView.frame = tabBarView.frame;
+    }
+#endif
     blockingContentView = [UIView new];
     if (npbSnapshotView && !context.detachedMini) [context.containerView addSubview:npbSnapshotView];
     [context.containerView addSubview:tabBarSnapshotView];
@@ -126,7 +146,16 @@ static void recordContinue(id object, SEL selector, id<UITimingCurveProvider> ti
     }];
 }
 - (void)animateTransition:(CompactContext *)context {
-    if (animator && transitionContext == context) return;
+    if (animator && transitionContext == context) {
+#ifndef COVER_TRANSITION_ONLY
+        if (!SGRedesignAvailable() && context.reenterOnRelease) {
+            [tabBarSnapshotView removeFromSuperview];
+            tabBarSnapshotView = [[UIView alloc] initWithFrame:tabBarView.frame];
+            [context.containerView addSubview:tabBarSnapshotView];
+        }
+#endif
+        return;
+    }
     [self setup:context];
     [animator startAnimation];
 }
@@ -206,6 +235,31 @@ static void afterFrames(void (^block)(void)) {
 @property (nonatomic) NSInteger variant;
 @end
 @implementation CompactChecks
+- (NSUInteger)observeLinksDuring:(dispatch_block_t)operation {
+    Method factory = class_getClassMethod(CADisplayLink.class, @selector(displayLinkWithTarget:selector:));
+    IMP original = method_getImplementation(factory);
+    __block NSUInteger created = 0;
+    IMP capture = imp_implementationWithBlock(^CADisplayLink *(id cls, id target, SEL tick) {
+        CADisplayLink *link = ((id (*)(id, SEL, id, SEL))original)(cls,
+            @selector(displayLinkWithTarget:selector:), target, tick);
+        BOOL morph = [target isKindOfClass:NSClassFromString(@"SGRMorphFollower")];
+        if (morph) {
+            self.observedTarget = target;
+            self.observedTick = tick;
+            self.observedLink = link;
+        }
+        if (morph || [target isKindOfClass:NSClassFromString(@"SGRStandInTick")]) {
+            [transitionLinks addObject:link];
+            created++;
+        }
+        return link;
+    });
+    method_setImplementation(factory, capture);
+    operation();
+    method_setImplementation(factory, original);
+    imp_removeBlock(capture);
+    return created;
+}
 - (void)fixtureInteractive:(BOOL)interactive opening:(BOOL)opening {
     if (self.native) { [self.native->animator stopAnimation:YES]; self.native = nil; }
     for (UIView *view in self.window.rootViewController.view.subviews) [view removeFromSuperview];
@@ -213,6 +267,13 @@ static void afterFrames(void (^block)(void)) {
     UIButton *card = [[UIButton alloc] initWithFrame:CGRectMake(8, 697, 374, 56)];
     [root addSubview:card];
     sg_card = card;
+    if (!SGRedesignAvailable()) {
+        if (inlineCard) card.transform = CGAffineTransformMakeTranslation(0,64);
+        static char key;
+        sg_pane = SGGlassFor(card,&key);
+        sg_pane.frame = card.bounds;
+        SGShapeGlass(sg_pane,28,YES);
+    }
     sg_barArt = nil;
     sg_cover = nil;
     UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 390, 844)];
@@ -285,23 +346,10 @@ static void afterFrames(void (^block)(void)) {
     [context.from.view addGestureRecognizer:self.pan];
     self.observedLink = nil;
     self.observedTarget = nil;
-    Method factory = class_getClassMethod(CADisplayLink.class, @selector(displayLinkWithTarget:selector:));
-    IMP original = method_getImplementation(factory);
-    IMP capture = imp_implementationWithBlock(^CADisplayLink *(id cls, id target, SEL tick) {
-        CADisplayLink *link = ((id (*)(id, SEL, id, SEL))original)(cls,
-            @selector(displayLinkWithTarget:selector:), target, tick);
-        if ([target isKindOfClass:NSClassFromString(@"SGRMorphFollower")]) {
-            self.observedTarget = target;
-            self.observedTick = tick;
-            self.observedLink = link;
-        }
-        return link;
-    });
-    method_setImplementation(factory, capture);
-    if (interactive) [self.transition startInteractiveTransition:context];
-    else [self.transition animateTransition:context];
-    method_setImplementation(factory, original);
-    imp_removeBlock(capture);
+    [self observeLinksDuring:^{
+        if (interactive) [self.transition startInteractiveTransition:context];
+        else [self.transition animateTransition:context];
+    }];
     HARNESS_CHECK(context.captureClaim);
     if (interactive && !opening) {
         CompactContext *reference = [CompactContext new];
@@ -682,9 +730,98 @@ static void afterFrames(void (^block)(void)) {
     return;
 #endif
     self.cropCheck = YES;
+    if (!SGRedesignAvailable()) {
+        transitionLinks = [NSMutableSet set];
+        Method invalidate = class_getInstanceMethod(CADisplayLink.class,@selector(invalidate));
+        invalidateUIKit = (void *)method_setImplementation(invalidate,(IMP)recordInvalidate);
+        [self legacyTerminal:0];
+        return;
+    }
     [self fixtureInteractive:YES opening:NO];
     HARNESS_CHECK(self.declaredDuration == .30 && self.transition->animator.duration == self.declaredDuration);
     [self held:0];
+}
+- (void)legacyTerminal:(NSUInteger)path {
+    [self fixtureInteractive:YES opening:YES];
+    UIView *overlay = self.context.to.view;
+    HARNESS_CHECK(overlay.layer.mask && self.transition->tabBarSnapshotView.hidden);
+    [self drag:.8 velocity:1];
+    HarnessWhen(@"live glass and CD in the open morph", ^BOOL {
+        return overlay.layer.mask.bounds.size.width > 380 && sg_coverHeld;
+    }, ^{
+        __block SGRPlayerCoverCDView *disc = nil;
+        __block UIView *glass = nil;
+        for (UIView *host in self.context.containerView.subviews) {
+            for (UIView *view in host.subviews) {
+                if ([view isKindOfClass:SGRPlayerCoverCDView.class]) disc = (id)view;
+                if ([view conformsToProtocol:@protocol(SGAdaptiveGlass)] && host.clipsToBounds) glass = view;
+            }
+        }
+        HARNESS_CHECK(transitionLinks.count == 1 && self.transition->tabBarView.alpha == 1);
+        HARNESS_CHECK(disc && disc.rotationPhase == 2 && disc.superview.clipsToBounds);
+        HARNESS_CHECK(CGRectContainsRect(disc.superview.bounds,disc.frame) && disc.bounds.size.width == 100);
+        HARNESS_CHECK(glass.window && glass.overrideUserInterfaceStyle == UIUserInterfaceStyleDark);
+        if (path == 2) [overlay removeFromSuperview];
+        else if (path == 3) [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidEnterBackgroundNotification object:nil];
+        if ((path == 2 || path == 3) && (transitionLinks.count || overlay.layer.mask || disc.window || glass.window || sg_coverHeld))
+            HARNESS_FAIL(@"interrupted %lu: %lu links, mask %@, CD %@, glass %@, sleeve held %d",
+                (unsigned long)path,(unsigned long)transitionLinks.count,overlay.layer.mask,disc.window,glass.window,sg_coverHeld);
+        UIView *oldTab = self.transition->tabBarSnapshotView;
+        CGRect realFrame = self.transition->tabBarView.frame;
+        BOOL interrupted = path == 2 || path == 3;
+        BOOL cancel = path == 1 || path == 2;
+        self.context.reenterOnRelease = path == 1 || interrupted;
+        NSUInteger created = [self observeLinksDuring:^{ [self.transition releaseCancelling:cancel]; }];
+        if (interrupted) HARNESS_CHECK(created == 0 && !transitionLinks.count);
+        if (self.context.reenterOnRelease) {
+            HARNESS_CHECK(self.transition->tabBarSnapshotView != oldTab && self.transition->tabBarSnapshotView.hidden);
+            HARNESS_CHECK(self.transition->tabBarView.alpha == 1 && CGRectEqualToRect(self.transition->tabBarView.frame,realFrame));
+        }
+        HarnessWhen(@"compact animator completes", ^BOOL { return self.context.completed; }, ^{
+            HARNESS_CHECK(!transitionLinks.count && !overlay.layer.mask && !sg_claims.count && !sg_coverHeld && !disc.window && !glass.window);
+            HARNESS_CHECK(self.context.result == !cancel);
+            if (path < 4) [self legacyTerminal:path+1];
+            else [self legacyStops];
+        });
+    });
+}
+- (void)legacyStops {
+    inlineCard = NO;
+    for (NSNumber *opening in @[@YES,@NO]) for (NSNumber *immediate in @[@YES,@NO]) {
+        [self fixtureInteractive:opening.boolValue opening:opening.boolValue];
+        UIViewPropertyAnimator *animator = self.transition->animator;
+        if (!opening.boolValue) [animator pauseAnimation];
+        animator.fractionComplete = .55;
+        UIView *overlay = opening.boolValue ? self.context.to.view : self.context.from.view;
+        UIView *snapshot = self.transition->npbSnapshotView;
+        NSArray *order = self.context.containerView.subviews;
+        NSUInteger index = [order indexOfObjectIdenticalTo:snapshot];
+        HARNESS_CHECK(index != NSNotFound && index > 0);
+        UIView *holder = order[index-1];
+        HARNESS_CHECK([holder.subviews.firstObject conformsToProtocol:@protocol(SGAdaptiveGlass)]);
+        NSUInteger overlayIndex = [order indexOfObjectIdenticalTo:overlay];
+        HARNESS_CHECK(overlayIndex>0 && overlayIndex<index-1 && [order indexOfObjectIdenticalTo:self.transition->blockingContentView]<index-1);
+        UIView *sheet = order[overlayIndex-1];
+        HARNESS_CHECK(sheet.clipsToBounds && !sheet.userInteractionEnabled && sheet.window==overlay.window);
+        HARNESS_CHECK(overlay.layer.mask && sg_coverHeld && sg_claims.count);
+        if (!opening.boolValue && SGHidden(@"spotifyglass.redesign.player.musicClose")) HARNESS_CHECK(overlay.maskView);
+        [animator stopAnimation:immediate.boolValue];
+        if (holder.window || overlay.layer.mask || sg_coverHeld || sg_claims.count || transitionLinks.count)
+            HARNESS_FAIL(@"%@ stop %@: holder %@ mask %@ cover %d claims %lu links %lu",opening.boolValue ? @"open":@"close",
+                immediate,holder.window,overlay.layer.mask,sg_coverHeld,(unsigned long)sg_claims.count,(unsigned long)transitionLinks.count);
+        if (!immediate.boolValue) [animator finishAnimationAtPosition:UIViewAnimatingPositionCurrent];
+    }
+    imageTab = YES;
+    sg_reduced = YES;
+    for (NSNumber *immediate in @[@YES,@NO]) {
+        [self fixtureInteractive:YES opening:YES];
+        HARNESS_CHECK([self.transition->tabBarSnapshotView isKindOfClass:UIImageView.class] && self.transition->tabBarView.alpha<.1);
+        [self.transition->animator stopAnimation:immediate.boolValue];
+        HARNESS_CHECK(self.transition->tabBarView.alpha==1 && !transitionLinks.count);
+        if (!immediate.boolValue) [self.transition->animator finishAnimationAtPosition:UIViewAnimatingPositionCurrent];
+    }
+    puts("[morph] PASS Legacy CD handoff, replacement, expanded glass ordering and animator stops");
+    exit(0);
 }
 @end
 

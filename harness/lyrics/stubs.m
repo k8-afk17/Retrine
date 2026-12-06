@@ -17,6 +17,7 @@ void SGRPlayFeedback(NSInteger feedback) {}
 void SGPlayFeedback(NSInteger feedback) {}   // the name it has had since Haptics moved to Shared
 // The view is the redesign's (Core/SGUIMode.h).
 BOOL SGRedesignedUI(void) { return YES; }
+BOOL SGRedesignAvailable(void) { return YES; }
 #import "../shared/lyrics-pip-disabled.m"
 // -credit names the source (Show source is -spotifyglass.lyricsCredit 1); one naming Spicy Lyrics is
 // required, so it shows either way, and links to two people, as SpicyLyrics.m's community syncs do.

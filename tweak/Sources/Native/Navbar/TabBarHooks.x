@@ -5,6 +5,7 @@
 //   ElementContentView<TabBarItemElement>, each with an SPTEncoreIconView and an SPTEncoreLabel.
 #import "Core/SGCore.h"
 #import "Navbar.h"
+#import "Shared/Navigation/TabItems.h"
 #import "Settings/SGPage.h"
 
 @interface SGHomeHold : UILongPressGestureRecognizer
@@ -18,18 +19,12 @@
 
 // On Spotify's own bar a hold that begins fails the item's tap recognizer, so Home is not tapped too.
 static void holdHome(UIView *stockBar) {
-    UIView *home = SGRowIn(stockBar).arrangedSubviews.firstObject;
+    UIView *home = SGStockHomeTab(stockBar);
     if (!home) return;
     for (UIGestureRecognizer *recognizer in home.gestureRecognizers) {
         if ([recognizer isKindOfClass:SGHomeHold.class]) return;
     }
     [home addGestureRecognizer:[[SGHomeHold alloc] initWithTarget:SGHomeHold.class action:@selector(held:)]];
-}
-
-static UIView *tabBarOf(UIView *item) {
-    Class barClass = NSClassFromString(@"_TtC23NavigationUI_TabBarImpl10TabBarView");
-    for (UIView *v = item.superview; v; v = v.superview) if ([v isKindOfClass:barClass]) return v;
-    return nil;
 }
 
 static void SGRequestTabBarLayout(UIView *bar) {
@@ -52,7 +47,7 @@ static void SGRequestTabBarLayout(UIView *bar) {
 
 // The bar's own pass runs before Spotify has filled the row; the items lay out as they arrive.
 static void itemDidLayOut(UIView *item) {
-    UIView *bar = tabBarOf(item);
+    UIView *bar = SGStockBarOfTab(item);
     if (!bar) return;
     SGRequestTabBarLayout(bar);
 }

@@ -21,7 +21,7 @@ xcrun -sdk iphonesimulator clang -target $(uname -m)-apple-ios17.0-simulator -fo
     "$(dirname "$0")/main.m" "$(dirname "$0")/player-stubs.m" "$(dirname "$0")/native-ui.m" "$(dirname "$0")/../scene.m" "$OUT"/gen/*.m \
     "$(dirname "$0")/../sponsorblock/markers-check.m" "$SRC"/Shared/SponsorBlock/SponsorBlockMarkers.m \
     "$SRC"/Shared/SponsorBlock/SponsorBlockModel.m "$SRC"/Shared/SponsorBlock/SponsorBlockPrefs.m \
-    "$SRC"/Core/SGLog.m "$SRC"/Core/SGPrefs.m "$SRC"/Core/SGViewTree.m "$SRC"/Core/SGGlass.m \
+    "$SRC"/Core/SGLog.m "$SRC"/Core/SGPrefs.m "$SRC"/Core/SGViewTree.m "$SRC"/Core/SG*Glass*.m \
     "$SRC"/Core/SGBackdrop.m "$SRC"/Core/SGFlagForce.m "$SRC"/Core/SGUIMode.m "$SRC"/Core/SGLocalize.m \
     "$SRC"/Shared/Gestures/GestureHold.m "$SRC"/Shared/Gestures/GestureZones.m \
     "$SRC"/Native/Declutter/Declutter.m "$SRC"/Native/Appearance/NativePreferences.m "$SRC"/Native/Appearance/PlayerSurfaces.m "$SRC"/Native/Navbar/NavbarLayout.m \

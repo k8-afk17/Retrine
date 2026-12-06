@@ -215,6 +215,7 @@ UIViewController *SGTopController(void) { return nil; }
 UIViewController *SGSourcesPageMake(NSString *title, NSString *note, NSArray *all, NSArray *(^order)(void), void (^setOrder)(NSArray *)) { return nil; }
 void SGRegisterFlagForcer(BOOL beatsOverride, SGFlagForcer launch, SGFlagForcer locked) {}
 BOOL SGRedesignedUI(void) { return sg_testTranslations; }
+BOOL SGRedesignAvailable(void) { return YES; }
 NSString *SGURIString(id uri) {
     return [uri isKindOfClass:NSURL.class] ? [uri absoluteString] :
         ([uri isKindOfClass:NSString.class] ? uri : nil);

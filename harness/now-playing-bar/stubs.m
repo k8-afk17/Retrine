@@ -19,6 +19,7 @@ __weak UIView *sgr_nowPlayingRoot;
 NSHashTable<UIView *> *sgr_nowPlayingPainted;
 
 BOOL SGRedesignedUI(void) { return NO; }
+BOOL SGRedesignAvailable(void) { return YES; }
 NSString *SGL(NSString *key, NSString *english) { return english; }
 UIColor *SGRAccentColor(void) { return nil; }
 NSInteger SGRAccentRGB(void) { return 0x1ed760; }
