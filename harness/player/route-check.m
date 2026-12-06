@@ -328,12 +328,14 @@ static void stableLocalChecks(FixtureService *service, SGRGlyphView *button, CAL
     HARNESS_CHECK(power(CBManagerStatePoweredOn, 1));
     dispatch_block_t lateBLE = deliverProduct(0x201B, NO);
     replies.lastObject(@"airpods");
+    NSLog(@"[route] before remote button=%@ local=%@", button.symbol, SGRPlayerLocalProductSymbol());
     epoch = SGRAppleProductsEpoch();
     events.insideUpdate = ^{
         HARNESS_CHECK(SGRAppleProductsEpoch() == epoch);
         service.remote = YES;
         service.missingRemoteEntity = YES;
         finishWorker();
+        NSLog(@"[route] remote button=%@ local=%@ uid=%@ known=%@", button.symbol, SGRPlayerLocalProductSymbol(), SGRAppleProductSymbolForUID(outputUID), SGRAppleKnownProductSymbol(outputUID));
         HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol());
         __block NSUInteger publications = 0;
         id observer = [nc addObserverForName:SGRAppleProductChangedNotification object:nil queue:nil
