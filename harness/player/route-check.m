@@ -403,9 +403,10 @@ static void configurationHandoffChecks(SGRGlyphView *button) {
 }
 
 static void radioStateChecks(SGRGlyphView *button) {
-    outputUID = @"reset";
     for (NSNumber *state in @[@(CBManagerStateResetting), @(CBManagerStateUnknown)]) {
         for (NSNumber *published in @[@NO, @YES]) {
+            // Each pass its own output: a product read before stays stored by its UID (issue #131).
+            outputUID = [NSString stringWithFormat:@"reset %@ %@", state, published];
             changed(AVAudioSessionRouteChangeNotification);
             NSUInteger epoch = SGRAppleProductsEpoch(), starts = centralInits;
             power(CBManagerStateUnknown, 0);
@@ -415,11 +416,13 @@ static void radioStateChecks(SGRGlyphView *button) {
             if (published.boolValue) { old(); checkProduct(button, @"airpods.gen4"); }
             power(state.integerValue, 0);
             HARNESS_CHECK(SGRAppleProductsEpoch() > epoch && starts + 1 == centralInits);
-            NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:@"hifispeaker.fill"] && !SGRPlayerLocalProductSymbol());
+            // The radio reset drops this epoch's read: a stored product still draws, an output never read the neutral glyph.
+            NSString *known = SGRAppleKnownProductSymbol(outputUID);
+            NSLog(@"[route] at %d button=%@ local=%@", __LINE__, button.symbol, SGRPlayerLocalProductSymbol()); HARNESS_CHECK([button.symbol isEqual:known ?: @"airplayaudio"] && (known ? [SGRPlayerLocalProductSymbol() isEqual:known] : !SGRPlayerLocalProductSymbol()));
             HARNESS_CHECK(power(CBManagerStatePoweredOn, 1));
             old();
             deadline();
-            HARNESS_CHECK(!SGRPlayerLocalProductSymbol());
+            HARNESS_CHECK(known ? [SGRPlayerLocalProductSymbol() isEqual:known] : !SGRPlayerLocalProductSymbol());
             deliverProduct(0x2002, NO)();
             checkProduct(button, @"airpods");
         }
