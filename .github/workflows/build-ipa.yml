@@ -1,11 +1,12 @@
 name: Build IPA from your own Spotify IPA
+run-name: ${{ inputs.publish_tag && format('Publish {0} to the SideStore source', inputs.publish_tag) || 'Build IPA' }}
 
 on:
   workflow_dispatch:
     inputs:
       ipa_url:
-        description: "Decrypted Spotify IPA URL (Dropbox share links accepted)"
-        required: true
+        description: "Decrypted Spotify IPA URL (Dropbox share links accepted). Empty: the SPOTIFY_IPA_URL secret"
+        required: false
         type: string
       upload_method:
         description: "Where to put the result"
@@ -15,7 +16,7 @@ on:
       remove_plugins:
         description: "Remove every app extension (PlugIns/) from the IPA"
         type: boolean
-        default: false
+        default: true
       enable_wireguard:
         description: "Include app-local WireGuard / proxy (inspected Spotify IPA only; off until enabled)"
         type: boolean
@@ -40,6 +41,10 @@ on:
         type: number
       sha:
         description: "Set by the runner watchdog to keep building the original commit. Leave empty"
+        default: ""
+        type: string
+      publish_tag:
+        description: "Upstream release tag (vX.Y.Z) to merge, build and add to the fork's SideStore source (Dropbox). Empty: no"
         default: ""
         type: string
 
@@ -90,6 +95,7 @@ jobs:
           IN_ENABLE_WIREGUARD: ${{ inputs.enable_wireguard }}
           IN_ENABLE_PIXIE: ${{ inputs.enable_pixie }}
           IN_BUNDLE_ID: ${{ inputs.bundle_id }}
+          IN_PUBLISH_TAG: ${{ inputs.publish_tag }}
         shell: bash
         run: |
           # The IPA URL can carry a private share token.
@@ -141,13 +147,14 @@ jobs:
           inputs = {
               "ipa_url": os.environ["IN_IPA_URL"],
               "upload_method": os.environ["IN_UPLOAD_METHOD"] or "artifacts",
-              "remove_plugins": os.environ["IN_REMOVE_PLUGINS"] or "false",
+              "remove_plugins": os.environ["IN_REMOVE_PLUGINS"] or "true",
               "enable_wireguard": os.environ["IN_ENABLE_WIREGUARD"] or "true",
               "enable_pixie": os.environ["IN_ENABLE_PIXIE"] or "true",
               "bundle_id": os.environ["IN_BUNDLE_ID"],
               "runner": after,
               "runner_hops": str(hops + 1),
               "sha": os.environ["BUILD_SHA"],
+              "publish_tag": os.environ["IN_PUBLISH_TAG"],
           }
           payload = {"ref": os.environ["REF"], "inputs": inputs, "return_run_details": True}
           job = build_job()
@@ -167,12 +174,29 @@ jobs:
 
   build:
     runs-on: ${{ inputs.runner || 'macos-latest' }}
+    permissions:
+      contents: write # publish_tag commits source.json to the sidestore-source branch
+    concurrency: ${{ inputs.publish_tag && 'sidestore-source' || github.run_id }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.sha || github.sha }}
 
       - uses: levibostian/action-hide-sensitive-inputs@39cfbde19b3251728d2357dd0648172d1202c1ee # v1
+
+      # Merged here, never pushed: GITHUB_TOKEN may not push a merge that changes workflow files.
+      - name: Merge the upstream release
+        if: inputs.publish_tag
+        env:
+          TAG: ${{ inputs.publish_tag }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::publish_tag must look like v1.2.3"; exit 1; }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --quiet --unshallow origin
+          git fetch --quiet --no-tags https://github.com/oneulddu/Retrine.git "refs/tags/$TAG:refs/tags/$TAG"
+          git merge --quiet --no-edit "refs/tags/$TAG" || {
+            echo "::error::$TAG does not merge into custom cleanly; merge it by hand and run again"; git merge --abort; exit 1; }
 
       - uses: ./.github/actions/setup-theos
         with:
@@ -208,8 +232,9 @@ jobs:
 
       - name: Download IPA
         env:
-          IPA_URL: ${{ inputs.ipa_url }}
+          IPA_URL: ${{ inputs.ipa_url || secrets.SPOTIFY_IPA_URL }}
         run: |
+          [ -n "$IPA_URL" ] || { echo "::error::no ipa_url and no SPOTIFY_IPA_URL secret"; exit 1; }
           mkdir -p ipa
           IPA_URL="$(python3 -B - <<'PY'
           import os
@@ -308,6 +333,44 @@ jobs:
           PY
 
       - run: ccache --show-stats
+
+      - name: Publish to the SideStore source
+        if: inputs.publish_tag
+        env:
+          TAG: ${{ inputs.publish_tag }}
+          RUN: ${{ github.run_number }}
+          RCLONE_CONFIG_TEXT: ${{ secrets.RCLONE_CONFIG }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [ -n "$RCLONE_CONFIG_TEXT" ] || { echo "::error::the RCLONE_CONFIG secret is missing"; exit 1; }
+          ipas=(out/*.ipa); [ ${#ipas[@]} = 1 ] || { echo "::error::expected one IPA, got ${ipas[*]}"; exit 1; }
+          ipa="${ipas[0]}"
+          build="$(python3 -B scripts/sidestore-source.py bump "$ipa" "$TAG" "$RUN")"
+          echo "CFBundleVersion $build"
+          work="$RUNNER_TEMP/source"; mkdir -p "$work"
+          app="$(unzip -Z1 "$ipa" | grep -E '^Payload/[^/]+\.app/Info\.plist$' | head -1)"; app="${app%Info.plist}"
+          exe="$(unzip -p "$ipa" "${app}Info.plist" | plutil -extract CFBundleExecutable raw -o - -)"
+          unzip -p "$ipa" "$app$exe" > "$work/exe"
+          ldid -e "$work/exe" > "$work/entitlements.plist"
+          gh api "repos/oneulddu/Retrine/releases/tags/$TAG" --jq .body > "$work/notes.md" || : > "$work/notes.md"
+          brew install --quiet rclone >/dev/null
+          export RCLONE_CONFIG="$work/rclone.conf"
+          printf '%s\n' "$RCLONE_CONFIG_TEXT" > "$RCLONE_CONFIG"
+          name="retrine-${TAG#v}-spotify-$(unzip -p "$ipa" "${app}Info.plist" | plutil -extract CFBundleShortVersionString raw -o - -)-$RUN.ipa"
+          rclone copyto "$ipa" "dropbox:Retrine-source/$name"
+          url="$(rclone link "dropbox:Retrine-source/$name")"; url="${url/dl=0/dl=1}"
+          echo "::add-mask::$url"
+          git fetch --quiet origin sidestore-source && git worktree add -q "$work/branch" FETCH_HEAD || {
+            git worktree add -q --detach "$work/branch" && git -C "$work/branch" checkout -q --orphan sidestore-source && git -C "$work/branch" rm -rqf . ; }
+          python3 -B scripts/sidestore-source.py record "$ipa" "$TAG" "$url" "$work/entitlements.plist" "$work/notes.md" \
+            "$work/branch/source.json" "https://raw.githubusercontent.com/${{ github.repository }}/custom/icons/Retrine.png"
+          git -C "$work/branch" add source.json
+          git -C "$work/branch" commit -q -m "Retrine ${TAG#v} ($build)"
+          git -C "$work/branch" push -q origin HEAD:refs/heads/sidestore-source
+          echo "### SideStore source" >> "$GITHUB_STEP_SUMMARY"
+          echo "- $TAG, CFBundleVersion $build" >> "$GITHUB_STEP_SUMMARY"
+          echo "- https://raw.githubusercontent.com/${{ github.repository }}/sidestore-source/source.json" >> "$GITHUB_STEP_SUMMARY"
 
       # The artifact service is sometimes out of reach for a moment (run 35: "Failed to CreateArtifact: Unable to
       # make request: ENOTFOUND" after a good build), so a failed upload is tried once more instead of losing the IPA.

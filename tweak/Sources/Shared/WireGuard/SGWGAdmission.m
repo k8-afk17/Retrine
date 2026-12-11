@@ -32,6 +32,8 @@ BOOL SGWGCheckAdmission(BOOL *pendingImages) {
 #else
     NSString *version = SGWGAppVersion();
     NSString *build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"];
+    // A fork's SideStore source appends ".<release>.<run>" so each build reads as an update; the part before it is Spotify's.
+    if ([build isKindOfClass:NSString.class]) build = [build componentsSeparatedByString:@"."].firstObject;
     NSString *expectedMain = nil, *expectedShared = nil;
 #define SGWG_TARGET(number, revision, mainUUID, sharedUUID) \
     if ([version isEqualToString:@number] && [build isEqualToString:@revision]) { expectedMain = @mainUUID; expectedShared = @sharedUUID; }

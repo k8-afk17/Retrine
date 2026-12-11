@@ -20,12 +20,17 @@ static inline BOOL SAPProfileUUIDMatches(const struct mach_header_64 *h,const ui
     return NO;
 }
 
+// A fork's SideStore source appends ".<release>.<run>" so each build reads as an update; the part before it is Spotify's.
+static inline id SAPBaseBuild(id build) {
+    return [build isKindOfClass:NSString.class]?[(NSString *)build componentsSeparatedByString:@"."].firstObject:build;
+}
+
 static inline BOOL SAPProfileMetadataMatches(void) {
     if(!SAPProfileEnabled||!SAPProfileReservationCountersVerified||!SAPProfileRuntimeLayoutVerified)return NO;
     NSDictionary *info=NSBundle.mainBundle.infoDictionary;
     if(info[@"NSExtension"]||[NSBundle.mainBundle.bundlePath.pathExtension.lowercaseString isEqual:@"appex"])return NO;
     if(![info[@"CFBundleShortVersionString"] isEqual:@SAPProfileVersion]||
-       ![info[@"CFBundleVersion"] isEqual:@SAPProfileBuild])return NO;
+       ![SAPBaseBuild(info[@"CFBundleVersion"]) isEqual:@SAPProfileBuild])return NO;
     return YES;
 }
 

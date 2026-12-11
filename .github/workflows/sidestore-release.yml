@@ -1,0 +1,48 @@
+name: SideStore source from upstream releases
+
+# Each new upstream release (oneulddu/Retrine, not a prerelease) is merged into custom, built with the
+# app.retrine.player bundle ID and no extensions, uploaded to Dropbox and added to the sidestore-source branch's
+# source.json (build-ipa.yml, publish_tag). Needs the SPOTIFY_IPA_URL and RCLONE_CONFIG secrets.
+# GitHub runs a schedule only from the default branch.
+
+on:
+  schedule:
+    - cron: "23 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish again (vX.Y.Z). Empty: the latest upstream release, if not published yet"
+        default: ""
+        type: string
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Start a build for a release not in the source yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FORCED: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="${FORCED:-$(gh api repos/oneulddu/Retrine/releases/latest --jq .tag_name)}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a release tag: $tag"; exit 1; }
+          if [ -z "$FORCED" ]; then
+            published="$(gh api "repos/$GH_REPO/contents/source.json?ref=sidestore-source" --jq .content 2>/dev/null \
+              | base64 -d | jq -r '[.apps[].versions[].marketingVersion] | join(" ")' || true)"
+            if [[ " $published " == *" ${tag#v} "* ]]; then echo "$tag is already in the source"; exit 0; fi
+            # A build still running, or one that failed three times, is left alone until someone runs this by hand.
+            runs="$(gh run list -w build-ipa.yml -L 50 --json displayTitle,status,conclusion \
+              --jq "[.[] | select(.displayTitle == \"Publish $tag to the SideStore source\")]")"
+            if [ "$(jq '[.[] | select(.status != "completed" or .conclusion == "success")] | length' <<<"$runs")" != 0 ] ||
+               [ "$(jq '[.[] | select(.conclusion == "failure")] | length' <<<"$runs")" -ge 3 ]; then
+              echo "$tag: a build is running, succeeded, or failed three times; not starting another"; exit 0
+            fi
+          fi
+          gh workflow run build-ipa.yml --ref custom -f publish_tag="$tag" -f remove_plugins=true -f bundle_id=app.retrine.player
+          echo "started the $tag build"

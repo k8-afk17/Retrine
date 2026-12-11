@@ -64,6 +64,8 @@ int main(void) {
             version = target[0]; build = target[1];
             imageUUID(0, target[2]); imageUUID(1, target[3]);
             passed &= expect(YES, version);
+            build = [target[1] stringByAppendingString:@".10001.7"];
+            passed &= expect(YES, [version stringByAppendingString:@" release suffix"]);
             build = [target[1] stringByAppendingString:@"0"];
             passed &= expect(NO, [version stringByAppendingString:@" wrong build"]);
             build = target[1];
