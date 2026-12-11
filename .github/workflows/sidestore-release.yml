@@ -1,6 +1,6 @@
 name: SideStore source from upstream releases
 
-# Each new upstream release (oneulddu/Retrine, not a prerelease) is merged into custom, built with the
+# Each new upstream release (oneulddu/Retrine, not a prerelease) is built from upstream's code as it is, with the
 # app.retrine.player bundle ID and no extensions, uploaded to Dropbox and added to the sidestore-source branch's
 # source.json (build-ipa.yml, publish_tag). Needs the SPOTIFY_IPA_URL and RCLONE_CONFIG secrets.
 # GitHub runs a schedule only from the default branch.

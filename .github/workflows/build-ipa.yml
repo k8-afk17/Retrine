@@ -44,7 +44,7 @@ on:
         default: ""
         type: string
       publish_tag:
-        description: "Upstream release tag (vX.Y.Z) to merge, build and add to the fork's SideStore source (Dropbox). Empty: no"
+        description: "Upstream release tag (vX.Y.Z) to build as it is and add to the fork's SideStore source (Dropbox). Empty: no"
         default: ""
         type: string
 
@@ -184,19 +184,19 @@ jobs:
 
       - uses: levibostian/action-hide-sensitive-inputs@39cfbde19b3251728d2357dd0648172d1202c1ee # v1
 
-      # Merged here, never pushed: GITHUB_TOKEN may not push a merge that changes workflow files.
-      - name: Merge the upstream release
+      # The published build is upstream's release as it is (the fork's main follows upstream), with only the runtime
+      # checks taught the build suffix. The workflow and its script stay this branch's.
+      - name: Check out the upstream release
         if: inputs.publish_tag
         env:
           TAG: ${{ inputs.publish_tag }}
         run: |
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::publish_tag must look like v1.2.3"; exit 1; }
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch --quiet --unshallow origin
-          git fetch --quiet --no-tags https://github.com/oneulddu/Retrine.git "refs/tags/$TAG:refs/tags/$TAG"
-          git merge --quiet --no-edit "refs/tags/$TAG" || {
-            echo "::error::$TAG does not merge into custom cleanly; merge it by hand and run again"; git merge --abort; exit 1; }
+          cp scripts/sidestore-source.py "$RUNNER_TEMP/"
+          git fetch --quiet --no-tags --depth 1 https://github.com/oneulddu/Retrine.git "refs/tags/$TAG:refs/tags/$TAG"
+          git checkout --quiet -f "refs/tags/$TAG"
+          python3 -B "$RUNNER_TEMP/sidestore-source.py" patch .
+          git log --oneline -1
 
       - uses: ./.github/actions/setup-theos
         with:
@@ -346,7 +346,7 @@ jobs:
           [ -n "$RCLONE_CONFIG_TEXT" ] || { echo "::error::the RCLONE_CONFIG secret is missing"; exit 1; }
           ipas=(out/*.ipa); [ ${#ipas[@]} = 1 ] || { echo "::error::expected one IPA, got ${ipas[*]}"; exit 1; }
           ipa="${ipas[0]}"
-          build="$(python3 -B scripts/sidestore-source.py bump "$ipa" "$TAG" "$RUN")"
+          build="$(python3 -B "$RUNNER_TEMP/sidestore-source.py" bump "$ipa" "$TAG" "$RUN")"
           echo "CFBundleVersion $build"
           work="$RUNNER_TEMP/source"; mkdir -p "$work"
           app="$(unzip -Z1 "$ipa" | grep -E '^Payload/[^/]+\.app/Info\.plist$' | head -1)"; app="${app%Info.plist}"
@@ -363,7 +363,7 @@ jobs:
           echo "::add-mask::$url"
           git fetch --quiet origin sidestore-source && git worktree add -q "$work/branch" FETCH_HEAD || {
             git worktree add -q --detach "$work/branch" && git -C "$work/branch" checkout -q --orphan sidestore-source && git -C "$work/branch" rm -rqf . ; }
-          python3 -B scripts/sidestore-source.py record "$ipa" "$TAG" "$url" "$work/entitlements.plist" "$work/notes.md" \
+          python3 -B "$RUNNER_TEMP/sidestore-source.py" record "$ipa" "$TAG" "$url" "$work/entitlements.plist" "$work/notes.md" \
             "$work/branch/source.json" "https://raw.githubusercontent.com/${{ github.repository }}/custom/icons/Retrine.png"
           git -C "$work/branch" add source.json
           git -C "$work/branch" commit -q -m "Retrine ${TAG#v} ($build)"
