@@ -18,7 +18,7 @@ on:
 
 permissions:
   actions: write
-  contents: read
+  contents: write # brings the fork's main up to upstream's
 
 jobs:
   check:
@@ -43,6 +43,20 @@ jobs:
             gh run list -w sidestore-release.yml -L 100 --json databaseId,status \
               --jq ".[] | select(.status == \"completed\" and .databaseId != $SELF) | .databaseId"
           } | while read -r id; do gh run delete "$id" >/dev/null && echo "deleted run $id"; done
+
+      # The fork's main follows upstream's (fast-forward only). GitHub refuses GITHUB_TOKEN a sync that changes
+      # upstream's workflow files; then main waits for "Sync fork" on GitHub, and the build is not held up: it checks
+      # out the release from upstream itself.
+      - name: Bring the fork's main up to upstream's
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if out="$(gh api -X POST "repos/$GH_REPO/merge-upstream" -f branch=main 2>&1)"; then
+            echo "main: $(jq -r .message <<<"$out" 2>/dev/null || echo "$out")"
+          else
+            echo "::warning::main was not synced with upstream (press Sync fork on GitHub): $out"
+          fi
 
       - name: Start a build for a release not in the source yet
         env:
