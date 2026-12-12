@@ -348,7 +348,7 @@ jobs:
           ipas=(out/*.ipa); [ ${#ipas[@]} = 1 ] || { echo "::error::expected one IPA, got ${ipas[*]}"; exit 1; }
           ipa="${ipas[0]}"
           build="$(python3 -B "$RUNNER_TEMP/sidestore-source.py" bump "$ipa" "$TAG" "$RUN")"
-          echo "CFBundleVersion $build"
+          echo "declared version $build"
           work="$RUNNER_TEMP/source"; mkdir -p "$work"
           app="$(unzip -Z1 "$ipa" | grep -E '^Payload/[^/]+\.app/Info\.plist$' | head -1)"; app="${app%Info.plist}"
           exe="$(unzip -p "$ipa" "${app}Info.plist" | plutil -extract CFBundleExecutable raw -o - -)"
@@ -358,7 +358,7 @@ jobs:
           brew install --quiet rclone >/dev/null
           export RCLONE_CONFIG="$work/rclone.conf"
           printf '%s\n' "$RCLONE_CONFIG_TEXT" > "$RCLONE_CONFIG"
-          name="retrine-${TAG#v}-spotify-$(unzip -p "$ipa" "${app}Info.plist" | plutil -extract CFBundleShortVersionString raw -o - -)-$RUN.ipa"
+          name="retrine-${TAG#v}-spotify-$(unzip -p "$ipa" "${app}Info.plist" | plutil -extract RetrineSpotifyVersion raw -o - -)-$RUN.ipa"
           rclone copyto "$ipa" "dropbox:Retrine-source/$name"
           url="$(rclone link "dropbox:Retrine-source/$name")"; url="${url/dl=0/dl=1}"
           echo "::add-mask::$url"

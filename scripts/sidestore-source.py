@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """The fork's own SideStore source (custom branch only).
 
-SideStore offers an update only when the installed app's CFBundleVersion differs from the source's buildVersion, and
-every Retrine IPA keeps Spotify's, so a new Retrine on the same Spotify read as the installed one ("OPEN").
+SideStore offers an update only when the source's `version` is a higher semantic version than the installed app's
+CFBundleShortVersionString (buildVersion plays no part), and it installs only an IPA whose short version equals the
+source's. Every Retrine IPA keeps Spotify's, so a new Retrine on the same Spotify read as the installed one ("OPEN").
+So the published IPA declares major.minor.(patch*100000+run), 9.2.2 -> 9.2.200024, which grows with every build and every
+Spotify version, keeps Spotify's own values under RetrineSpotifyVersion/RetrineSpotifyBuild, and the app puts them back
+when it starts (RESTORE below), before Spotify or Retrine reads them.
 
-  sidestore-source.py patch  <repo>               makes an upstream checkout's runtime checks accept that suffix
-  sidestore-source.py bump   <ipa> <tag> <run>    appends ".<release>.<run>" to CFBundleVersion, prints the new value
+  sidestore-source.py patch  <repo>               adds RESTORE to an upstream checkout, and its runtime checks read Spotify's own values
+  sidestore-source.py bump   <ipa> <tag> <run>    raises the declared version and build, prints the new short version
   sidestore-source.py record <ipa> <tag> <url> <entitlements.plist> <notes.md> <source.json> <icon-url>
 
 The runtime checks that pin Spotify's build (WireGuard, Pixie) compare only the part before the first ".".
@@ -40,25 +44,59 @@ def release_number(tag):
     return major * 10000 + minor * 100 + patch
 
 
-# The same change as custom's own (SGWGAdmission.m, TargetAdmission.h), for building upstream's code as it is.
+# Runs in spotifyglass.dylib's +load, before any of its constructors (Logos %ctor) and so before Retrine reads a version.
+RESTORE_PATH = "tweak/Sources/Core/SGSideStoreVersion.m"
+RESTORE = r"""#import <Foundation/Foundation.h>
+
+// A build from the fork's SideStore source declares a higher version so SideStore offers it as an update
+// (scripts/sidestore-source.py); Spotify, Retrine and Pixie get Spotify's own version and build back here.
+@interface SGSideStoreVersion : NSObject
+@end
+
+@implementation SGSideStoreVersion
++ (void)load {
+    @autoreleasepool {
+        NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+        NSString *version = info[@"RetrineSpotifyVersion"], *build = info[@"RetrineSpotifyBuild"];
+        if (![version isKindOfClass:NSString.class] || ![build isKindOfClass:NSString.class]) return;
+        NSString *declared = info[@"CFBundleShortVersionString"];
+        @try {
+            [(NSMutableDictionary *)info setObject:version forKey:@"CFBundleShortVersionString"];
+            [(NSMutableDictionary *)info setObject:build forKey:@"CFBundleVersion"];
+            NSLog(@"[spotifyglass] sidestore version: %@ restored to %@ (%@), reads %@",
+                  declared, version, build, [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]);
+        } @catch (NSException *exception) {
+            NSLog(@"[spotifyglass] sidestore version: could not restore %@: %@", version, exception.reason);
+        }
+    }
+}
+@end
+"""
+
+# The same change as custom's own (SGWGAdmission.m, TargetAdmission.h), for building upstream's code as it is. Pixie's
+# check reads Spotify's own values first too, in case its dylib starts before spotifyglass.dylib.
 PATCHES = {
     "tweak/Sources/Shared/WireGuard/SGWGAdmission.m": (
         '    NSString *build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"];\n',
         '    NSString *build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"];\n'
         '    if ([build isKindOfClass:NSString.class]) build = [build componentsSeparatedByString:@"."].firstObject;\n'),
     "NativeDownloads/src/TargetAdmission.h": (
-        '![info[@"CFBundleVersion"] isEqual:@SAPProfileBuild]',
-        '![([info[@"CFBundleVersion"] isKindOfClass:NSString.class]?[info[@"CFBundleVersion"] '
-        'componentsSeparatedByString:@"."].firstObject:info[@"CFBundleVersion"]) isEqual:@SAPProfileBuild]'),
+        'if(![info[@"CFBundleShortVersionString"] isEqual:@SAPProfileVersion]||\n'
+        '       ![info[@"CFBundleVersion"] isEqual:@SAPProfileBuild])return NO;',
+        'if(![(info[@"RetrineSpotifyVersion"]?:info[@"CFBundleShortVersionString"]) isEqual:@SAPProfileVersion]||\n'
+        '       ![(info[@"RetrineSpotifyBuild"]?:info[@"CFBundleVersion"]) isEqual:@SAPProfileBuild])return NO;'),
 }
 
 
 def patch(repo):
+    with open(os.path.join(repo, RESTORE_PATH), "w", encoding="utf-8") as f:
+        f.write(RESTORE)
+    print(f"{RESTORE_PATH}: added")
     for path, (old, new) in PATCHES.items():
         full = os.path.join(repo, path)
         with open(full, encoding="utf-8") as f:
             text = f.read()
-        if "componentsSeparatedByString:@\".\"]" in text:
+        if new in text or ("RetrineSpotify" not in new and "componentsSeparatedByString:@\".\"]" in text):
             print(f"{path}: already accepts the suffix")
             continue
         if text.count(old) != 1:
@@ -68,14 +106,24 @@ def patch(repo):
         print(f"{path}: patched")
 
 
+def declared_version(version, run):
+    parts = version.split(".")
+    if len(parts) != 3 or not all(p.isdigit() for p in parts) or not 0 < int(run) < 100000:
+        raise SystemExit(f"cannot raise {version} for run {run}")
+    major, minor, patch = map(int, parts)
+    return f"{major}.{minor}.{patch * 100000 + int(run)}"
+
+
 def bump(ipa, tag, run):
     with zipfile.ZipFile(ipa) as archive:
         names = archive.namelist()
         main = app_plist(names)
         info = plistlib.loads(archive.read(main))
         base = str(info["CFBundleVersion"])
-        if not base.isdigit():
+        if not base.isdigit() or "RetrineSpotifyVersion" in info:
             raise SystemExit(f"CFBundleVersion {base} is not Spotify's plain build number")
+        spotify = info["CFBundleShortVersionString"]
+        short = declared_version(spotify, run)
         new = f"{base}.{release_number(tag)}.{int(run)}"
         # Extensions must carry their app's build; NO_PLUGINS builds have none.
         plists = [main] + [n for n in names if re.fullmatch(r"Payload/[^/]+\.app/PlugIns/[^/]+\.appex/Info\.plist", n)]
@@ -84,11 +132,16 @@ def bump(ipa, tag, run):
         for name, plist in contents.items():
             if str(plist.get("CFBundleVersion")) == base:
                 plist["CFBundleVersion"] = new
+            if plist.get("CFBundleShortVersionString") == spotify:
+                plist["CFBundleShortVersionString"] = short
+        contents[main]["RetrineSpotifyVersion"] = spotify
+        contents[main]["RetrineSpotifyBuild"] = base
+        for name, plist in contents.items():
             os.makedirs(os.path.join(work, os.path.dirname(name)), exist_ok=True)
             with open(os.path.join(work, name), "wb") as f:
                 plistlib.dump(plist, f, fmt=plistlib.FMT_BINARY)
         subprocess.run(["zip", "-q", os.path.abspath(ipa), *plists], cwd=work, check=True)
-    print(new)
+    print(short)
 
 
 def record(ipa, tag, url, entitlements_path, notes_path, source_path, icon_url):
