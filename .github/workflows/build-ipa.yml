@@ -175,7 +175,8 @@ jobs:
   build:
     runs-on: ${{ inputs.runner || 'macos-latest' }}
     permissions:
-      contents: write # publish_tag commits source.json to the sidestore-source branch
+      contents: read
+      actions: write # publish_tag starts sidestore-release.yml, which deletes this run's record
     concurrency: ${{ inputs.publish_tag && 'sidestore-source' || github.run_id }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -361,25 +362,25 @@ jobs:
           rclone copyto "$ipa" "dropbox:Retrine-source/$name"
           url="$(rclone link "dropbox:Retrine-source/$name")"; url="${url/dl=0/dl=1}"
           echo "::add-mask::$url"
-          git fetch --quiet origin sidestore-source && git worktree add -q "$work/branch" FETCH_HEAD || {
-            git worktree add -q --detach "$work/branch" && git -C "$work/branch" checkout -q --orphan sidestore-source && git -C "$work/branch" rm -rqf . ; }
+          # source.json lives next to the IPAs in Dropbox, never in this public repository. Its shared link stays the same
+          # when the file is replaced, so SideStore keeps the one address.
+          rclone copyto "dropbox:Retrine-source/source.json" "$work/source.json" 2>/dev/null || echo "starting a new source.json"
           python3 -B "$RUNNER_TEMP/sidestore-source.py" record "$ipa" "$TAG" "$url" "$work/entitlements.plist" "$work/notes.md" \
-            "$work/branch/source.json" "https://raw.githubusercontent.com/${{ github.repository }}/custom/icons/Retrine.png"
-          git -C "$work/branch" add source.json
-          git -C "$work/branch" commit -q -m "Retrine ${TAG#v} ($build)"
-          git -C "$work/branch" push -q origin HEAD:refs/heads/sidestore-source
+            "$work/source.json" "https://raw.githubusercontent.com/${{ github.repository }}/custom/icons/Retrine.png"
+          rclone copyto "$work/source.json" "dropbox:Retrine-source/source.json"
+          echo "::add-mask::$(rclone link "dropbox:Retrine-source/source.json")"
           # Only after the source stops listing them: IPAs in Retrine-source/ that no version links to any more.
           python3 -B -c 'import json, sys, urllib.parse
           for app in json.load(open(sys.argv[1]))["apps"]:
               for v in app["versions"]: print(urllib.parse.urlsplit(v["downloadURL"]).path.rsplit("/", 1)[-1])' \
-            "$work/branch/source.json" > "$work/keep.txt"
+            "$work/source.json" > "$work/keep.txt"
           grep -qx "$name" "$work/keep.txt" || { echo "::error::$name is not in source.json; not deleting anything"; exit 1; }
           rclone lsf "dropbox:Retrine-source/" --files-only --include "*.ipa" | while IFS= read -r old; do
             grep -qxF "$old" "$work/keep.txt" || { echo "deleting old $old"; rclone deletefile "dropbox:Retrine-source/$old"; }
           done
-          echo "### SideStore source" >> "$GITHUB_STEP_SUMMARY"
-          echo "- $TAG, CFBundleVersion $build" >> "$GITHUB_STEP_SUMMARY"
-          echo "- https://raw.githubusercontent.com/${{ github.repository }}/sidestore-source/source.json" >> "$GITHUB_STEP_SUMMARY"
+          echo "published ${TAG} as $build"
+          # Deletes the records of finished publish runs, this one included once it ends.
+          gh workflow run sidestore-release.yml --ref "${{ github.ref_name }}" -R "${{ github.repository }}"
 
       # The artifact service is sometimes out of reach for a moment (run 35: "Failed to CreateArtifact: Unable to
       # make request: ENOTFOUND" after a good build), so a failed upload is tried once more instead of losing the IPA.

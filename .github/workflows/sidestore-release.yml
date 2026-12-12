@@ -1,8 +1,9 @@
 name: SideStore source from upstream releases
 
 # Each new upstream release (oneulddu/Retrine, not a prerelease) is built from upstream's code as it is, with the
-# app.retrine.player bundle ID and no extensions, uploaded to Dropbox and added to the sidestore-source branch's
-# source.json (build-ipa.yml, publish_tag). Needs the SPOTIFY_IPA_URL and RCLONE_CONFIG secrets.
+# app.retrine.player bundle ID and no extensions, by build-ipa.yml (publish_tag), which uploads the IPA and source.json
+# to Dropbox (Retrine-source/). Nothing about a build stays here: every run first deletes the records of finished publish
+# runs and of its own earlier runs. Needs the SPOTIFY_IPA_URL and RCLONE_CONFIG secrets.
 # GitHub runs a schedule only from the default branch.
 
 on:
@@ -23,26 +24,49 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
+      - name: Delete the records of finished publish runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SELF: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # A publish run that just started this one is still ending: give it a few minutes.
+          for _ in $(seq 20); do
+            busy="$(gh run list -w build-ipa.yml -L 100 --json displayTitle,status \
+              --jq '[.[] | select((.displayTitle | startswith("Publish ")) and .status != "completed")] | length')"
+            [ "$busy" = 0 ] && break
+            sleep 20
+          done
+          { gh run list -w build-ipa.yml -L 100 --json databaseId,displayTitle,status \
+              --jq '.[] | select((.displayTitle | startswith("Publish ")) and .status == "completed") | .databaseId'
+            gh run list -w sidestore-release.yml -L 100 --json databaseId,status \
+              --jq ".[] | select(.status == \"completed\" and .databaseId != $SELF) | .databaseId"
+          } | while read -r id; do gh run delete "$id" >/dev/null && echo "deleted run $id"; done
+
       - name: Start a build for a release not in the source yet
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           FORCED: ${{ inputs.tag }}
+          RCLONE_CONFIG_TEXT: ${{ secrets.RCLONE_CONFIG }}
         run: |
           set -euo pipefail
           tag="${FORCED:-$(gh api repos/oneulddu/Retrine/releases/latest --jq .tag_name)}"
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a release tag: $tag"; exit 1; }
           if [ -z "$FORCED" ]; then
-            published="$(gh api "repos/$GH_REPO/contents/source.json?ref=sidestore-source" --jq .content 2>/dev/null \
-              | base64 -d | jq -r '[.apps[].versions[].marketingVersion] | join(" ")' || true)"
+            sudo apt-get install -qq -y rclone >/dev/null
+            export RCLONE_CONFIG="$RUNNER_TEMP/rclone.conf"
+            printf '%s\n' "$RCLONE_CONFIG_TEXT" > "$RCLONE_CONFIG"
+            published="$(rclone cat "dropbox:Retrine-source/source.json" 2>/dev/null \
+              | jq -r '[.apps[].versions[].marketingVersion] | join(" ")' || true)"
+            rm -f "$RCLONE_CONFIG"
             if [[ " $published " == *" ${tag#v} "* ]]; then echo "$tag is already in the source"; exit 0; fi
-            # A build still running, or one that failed three times, is left alone until someone runs this by hand.
-            runs="$(gh run list -w build-ipa.yml -L 50 --json displayTitle,status,conclusion \
-              --jq "[.[] | select(.displayTitle == \"Publish $tag to the SideStore source\")]")"
-            if [ "$(jq '[.[] | select(.status != "completed" or .conclusion == "success")] | length' <<<"$runs")" != 0 ] ||
-               [ "$(jq '[.[] | select(.conclusion == "failure")] | length' <<<"$runs")" -ge 3 ]; then
-              echo "$tag: a build is running, succeeded, or failed three times; not starting another"; exit 0
-            fi
+            # A build still running is left alone; failed ones are deleted above, so a failing release is tried each time.
+            running="$(gh run list -w build-ipa.yml -L 50 --json displayTitle,status \
+              --jq "[.[] | select(.displayTitle == \"Publish $tag to the SideStore source\" and .status != \"completed\")] | length")"
+            if [ "$running" != 0 ]; then echo "$tag: a build is running"; exit 0; fi
           fi
-          gh workflow run build-ipa.yml --ref custom -f publish_tag="$tag" -f remove_plugins=true -f bundle_id=app.retrine.player
+          gh workflow run build-ipa.yml --ref custom -f publish_tag="$tag" -f remove_plugins=true \
+            -f bundle_id=app.retrine.player -f runner=macos-latest -f runner_hops=5
           echo "started the $tag build"
