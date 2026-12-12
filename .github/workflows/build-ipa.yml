@@ -368,6 +368,15 @@ jobs:
           git -C "$work/branch" add source.json
           git -C "$work/branch" commit -q -m "Retrine ${TAG#v} ($build)"
           git -C "$work/branch" push -q origin HEAD:refs/heads/sidestore-source
+          # Only after the source stops listing them: IPAs in Retrine-source/ that no version links to any more.
+          python3 -B -c 'import json, sys, urllib.parse
+          for app in json.load(open(sys.argv[1]))["apps"]:
+              for v in app["versions"]: print(urllib.parse.urlsplit(v["downloadURL"]).path.rsplit("/", 1)[-1])' \
+            "$work/branch/source.json" > "$work/keep.txt"
+          grep -qx "$name" "$work/keep.txt" || { echo "::error::$name is not in source.json; not deleting anything"; exit 1; }
+          rclone lsf "dropbox:Retrine-source/" --files-only --include "*.ipa" | while IFS= read -r old; do
+            grep -qxF "$old" "$work/keep.txt" || { echo "deleting old $old"; rclone deletefile "dropbox:Retrine-source/$old"; }
+          done
           echo "### SideStore source" >> "$GITHUB_STEP_SUMMARY"
           echo "- $TAG, CFBundleVersion $build" >> "$GITHUB_STEP_SUMMARY"
           echo "- https://raw.githubusercontent.com/${{ github.repository }}/sidestore-source/source.json" >> "$GITHUB_STEP_SUMMARY"
