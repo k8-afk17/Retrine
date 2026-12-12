@@ -192,7 +192,7 @@ jobs:
         env:
           TAG: ${{ inputs.publish_tag }}
         run: |
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::publish_tag must look like v1.2.3"; exit 1; }
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::publish_tag must look like v1.2.3 or v1.2.3-beta.4"; exit 1; }
           cp scripts/sidestore-source.py "$RUNNER_TEMP/"
           git fetch --quiet --no-tags --depth 1 https://github.com/oneulddu/Retrine.git "refs/tags/$TAG:refs/tags/$TAG"
           git checkout --quiet -f "refs/tags/$TAG"

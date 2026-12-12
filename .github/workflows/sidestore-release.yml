@@ -1,6 +1,6 @@
 name: SideStore source from upstream releases
 
-# Each new upstream release (oneulddu/Retrine, not a prerelease) is built from upstream's code as it is, with the
+# Each new upstream release (oneulddu/Retrine, betas included) is built from upstream's code as it is, with the
 # app.retrine.player bundle ID and no extensions, by build-ipa.yml (publish_tag), which uploads the IPA and source.json
 # to Dropbox (Retrine-source/). Nothing about a build stays here: every run first deletes the records of finished publish
 # runs and of its own earlier runs. Needs the SPOTIFY_IPA_URL and RCLONE_CONFIG secrets.
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish again (vX.Y.Z). Empty: the latest upstream release, if not published yet"
+        description: "Release tag to publish again (vX.Y.Z or vX.Y.Z-beta.N). Empty: the newest upstream release, if not published yet"
         default: ""
         type: string
 
@@ -66,8 +66,9 @@ jobs:
           RCLONE_CONFIG_TEXT: ${{ secrets.RCLONE_CONFIG }}
         run: |
           set -euo pipefail
-          tag="${FORCED:-$(gh api repos/oneulddu/Retrine/releases/latest --jq .tag_name)}"
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a release tag: $tag"; exit 1; }
+          # The newest release, beta or not: the source carries every one, each as an update to the one before.
+          tag="${FORCED:-$(gh api "repos/oneulddu/Retrine/releases?per_page=20" --jq '[.[] | select(.draft | not)] | sort_by(.published_at) | last | .tag_name')}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::not a release tag: $tag"; exit 1; }
           if [ -z "$FORCED" ]; then
             sudo apt-get install -qq -y rclone >/dev/null
             export RCLONE_CONFIG="$RUNNER_TEMP/rclone.conf"

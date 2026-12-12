@@ -37,7 +37,7 @@ def app_plist(names):
 
 
 def release_number(tag):
-    match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", tag)
+    match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.]+)?", tag)  # a beta keeps its release's number
     if not match or any(int(part) > 99 for part in match.groups()[1:]):
         raise SystemExit(f"not a release tag: {tag}")
     major, minor, patch = map(int, match.groups())
