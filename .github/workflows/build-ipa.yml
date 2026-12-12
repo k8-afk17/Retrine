@@ -376,7 +376,7 @@ jobs:
       # make request: ENOTFOUND" after a good build), so a failed upload is tried once more instead of losing the IPA.
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         id: upload
-        if: inputs.upload_method != 'filebin'
+        if: inputs.upload_method != 'filebin' && !inputs.publish_tag # a published build goes to Dropbox only
         continue-on-error: true
         with:
           name: retrine.ipa
@@ -396,7 +396,7 @@ jobs:
           overwrite: true
 
       - name: Upload to filebin.net
-        if: inputs.upload_method != 'artifacts'
+        if: inputs.upload_method != 'artifacts' && !inputs.publish_tag
         run: |
           BIN="retrine-${{ github.run_id }}"
           echo "### filebin.net download" >> "$GITHUB_STEP_SUMMARY"
