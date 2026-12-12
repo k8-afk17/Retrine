@@ -21,7 +21,8 @@ import sys
 import tempfile
 import zipfile
 
-KEEP = 3  # versions listed; older Dropbox files are left where they are
+KEEP = 3  # versions listed; build-ipa.yml deletes the Dropbox files of older ones
+NEWS_KEEP = 10
 
 
 def app_plist(names):
@@ -130,6 +131,14 @@ def record(ipa, tag, url, entitlements_path, notes_path, source_path, icon_url):
         "privacy": {k: v for k, v in info.items() if k.startswith("NS") and k.endswith("UsageDescription")},
     }
     app["versions"] = [version] + [v for v in app["versions"] if v.get("buildVersion") != version["buildVersion"]][:KEEP - 1]
+    # One NEWS item per release, never per rebuild: SideStore shows an identifier once.
+    news = source.setdefault("news", [])
+    identifier = f"retrine-{tag[1:]}"
+    if not any(n.get("identifier") == identifier for n in news):
+        news.append({"identifier": identifier, "title": f"Retrine {tag[1:]}", "date": version["date"],
+                     "caption": notes[:300], "url": f"https://github.com/oneulddu/Retrine/releases/tag/{tag}",
+                     "appID": bundle, "notify": True})
+    source["news"] = news[-NEWS_KEEP:]
     with open(source_path, "w", encoding="utf-8") as f:
         json.dump(source, f, ensure_ascii=False, indent=2)
         f.write("\n")
