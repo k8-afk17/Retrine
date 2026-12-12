@@ -144,6 +144,21 @@ def bump(ipa, tag, run):
     print(short)
 
 
+def news_caption(notes, limit=8):
+    """Release Please notes as SideStore shows text: one "• " line per change, links and commit refs taken out."""
+    items = []
+    for line in notes.splitlines():
+        line = line.strip()
+        if not line.startswith(("* ", "- ")):
+            continue
+        line = re.sub(r"\s*\(\[[0-9a-f]{7,40}\]\([^)]*\)\)", "", line[2:])  # ([abc1234](commit url))
+        line = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", line).replace("**", "").strip()
+        if line:
+            items.append(f"• {line}")
+    more = len(items) - limit
+    return "\n".join(items[:limit] + ([f"• 외 {more}개"] if more > 0 else [])) or notes.strip()[:300]
+
+
 def record(ipa, tag, url, entitlements_path, notes_path, source_path, icon_url):
     with zipfile.ZipFile(ipa) as archive:
         info = plistlib.loads(archive.read(app_plist(archive.namelist())))
@@ -189,7 +204,7 @@ def record(ipa, tag, url, entitlements_path, notes_path, source_path, icon_url):
     identifier = f"retrine-{tag[1:]}"
     if not any(n.get("identifier") == identifier for n in news):
         news.append({"identifier": identifier, "title": f"Retrine {tag[1:]}", "date": version["date"],
-                     "caption": notes[:300], "url": f"https://github.com/oneulddu/Retrine/releases/tag/{tag}",
+                     "caption": news_caption(notes), "url": f"https://github.com/oneulddu/Retrine/releases/tag/{tag}",
                      "appID": bundle, "notify": True})
     source["news"] = news[-NEWS_KEEP:]
     with open(source_path, "w", encoding="utf-8") as f:
