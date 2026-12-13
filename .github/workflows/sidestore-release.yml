@@ -38,8 +38,11 @@ jobs:
             [ "$busy" = 0 ] && break
             sleep 20
           done
-          { gh run list -w build-ipa.yml -L 100 --json databaseId,displayTitle,status \
-              --jq '.[] | select((.displayTitle | startswith("Publish ")) and .status == "completed") | .databaseId'
+          # A failed publish run stays, so its log shows why (it holds no link); a later success clears it.
+          { gh run list -w build-ipa.yml -L 100 --json databaseId,displayTitle,status,conclusion --jq \
+              '(any(.[]; (.displayTitle | startswith("Publish ")) and .conclusion == "success")) as $ok
+               | .[] | select((.displayTitle | startswith("Publish ")) and .status == "completed"
+                              and (.conclusion != "failure" or $ok)) | .databaseId'
             gh run list -w sidestore-release.yml -L 100 --json databaseId,status \
               --jq ".[] | select(.status == \"completed\" and .databaseId != $SELF) | .databaseId"
           } | while read -r id; do gh run delete "$id" >/dev/null && echo "deleted run $id"; done
@@ -77,7 +80,7 @@ jobs:
               | jq -r '[.apps[].versions[].marketingVersion] | join(" ")' || true)"
             rm -f "$RCLONE_CONFIG"
             if [[ " $published " == *" ${tag#v} "* ]]; then echo "$tag is already in the source"; exit 0; fi
-            # A build still running is left alone; failed ones are deleted above, so a failing release is tried each time.
+            # A build still running is left alone; a failed one is tried again on each run.
             running="$(gh run list -w build-ipa.yml -L 50 --json displayTitle,status \
               --jq "[.[] | select(.displayTitle == \"Publish $tag to the SideStore source\" and .status != \"completed\")] | length")"
             if [ "$running" != 0 ]; then echo "$tag: a build is running"; exit 0; fi

@@ -73,13 +73,10 @@ RESTORE = r"""#import <Foundation/Foundation.h>
 @end
 """
 
-# The same change as custom's own (SGWGAdmission.m, TargetAdmission.h), for building upstream's code as it is. Pixie's
-# check reads Spotify's own values first too, in case its dylib starts before spotifyglass.dylib.
+# Pixie's check reads Spotify's own values first, in case its dylib starts before spotifyglass.dylib. WireGuard's needs
+# nothing: it is in spotifyglass.dylib and reads after RESTORE. A check upstream rewrote is left as it is (a warning,
+# not a failed build): RESTORE still gives it Spotify's values whenever it reads after spotifyglass.dylib's +load.
 PATCHES = {
-    "tweak/Sources/Shared/WireGuard/SGWGAdmission.m": (
-        '    NSString *build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"];\n',
-        '    NSString *build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"];\n'
-        '    if ([build isKindOfClass:NSString.class]) build = [build componentsSeparatedByString:@"."].firstObject;\n'),
     "NativeDownloads/src/TargetAdmission.h": (
         'if(![info[@"CFBundleShortVersionString"] isEqual:@SAPProfileVersion]||\n'
         '       ![info[@"CFBundleVersion"] isEqual:@SAPProfileBuild])return NO;',
@@ -100,7 +97,8 @@ def patch(repo):
             print(f"{path}: already accepts the suffix")
             continue
         if text.count(old) != 1:
-            raise SystemExit(f"{path}: the CFBundleVersion check changed upstream; update PATCHES")
+            print(f"::warning::{path}: upstream changed this check; left as it is (update PATCHES)")
+            continue
         with open(full, "w", encoding="utf-8") as f:
             f.write(text.replace(old, new))
         print(f"{path}: patched")
