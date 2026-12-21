@@ -339,7 +339,8 @@ jobs:
               print(f"{ipa}: no app extensions")
           PY
 
-      - run: ccache --show-stats
+      # The Intel image has no ccache (exit 127 there).
+      - run: if command -v ccache >/dev/null; then ccache --show-stats; fi
 
       - name: Publish to the SideStore source
         if: inputs.publish_tag
