@@ -203,6 +203,12 @@ jobs:
         with:
           brew: aria2
 
+      # Clover (vendor/clover-wgsl, upstream since v1.0.3) is Rust. Without the iOS target its build-ios.sh falls back
+      # to -Zbuild-std, which needs rust-src the runner image lacks (publish runs for v1.0.3 to v1.0.4-beta.2 failed).
+      - name: Set up Rust for Clover
+        if: hashFiles('vendor/clover-wgsl/Cargo.lock') != ''
+        run: rustup target add aarch64-apple-ios
+
       # Never build against an iOS SDK older than the one the code is known to build with (Xcode 26.6's): if an
       # image ever ships an older newest Xcode, this stops here and says so instead of failing on a missing API.
       - name: Check the iOS SDK

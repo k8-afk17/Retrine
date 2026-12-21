@@ -85,6 +85,8 @@ jobs:
               --jq "[.[] | select(.displayTitle == \"Publish $tag to the SideStore source\" and .status != \"completed\")] | length")"
             if [ "$running" != 0 ]; then echo "$tag: a build is running"; exit 0; fi
           fi
+          # runner_hops=0 keeps the runner watchdog on: when macos-latest (arm64) gives no runner, the build moves to
+          # macos-26-intel instead of waiting until GitHub cancels it after 15 min (publish runs of 2026-12-21).
           gh workflow run build-ipa.yml --ref custom -f publish_tag="$tag" -f remove_plugins=true \
-            -f bundle_id=app.retrine.player -f runner=macos-latest -f runner_hops=5
+            -f bundle_id=app.retrine.player -f runner=macos-latest -f runner_hops=0
           echo "started the $tag build"
